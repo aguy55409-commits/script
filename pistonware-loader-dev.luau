@@ -774,9 +774,44 @@ shared.PistonwareRewriteUrl = rewriteProjectUrl
 shared.PistonwareRelease = release
 shared.PistonwareTelemetry = telemetry
 shared.PistonwareChannel = release.channel
-if DEV_SKIP_KEY then
+	if DEV_SKIP_KEY then
 	shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
 end
+
+local BEDWARS_CACHE_HOOK = 'running cached BedWars payload'
+
+local function patchBedwarsAdapterCacheHook()
+	if not DEV_SKIP_KEY or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then return end
+	local path = 'pistonware/games/6872274481.lua'
+	if not isfile(path) then return end
+	local ok, body = pcall(readfile, path)
+	if not ok or type(body) ~= 'string' or body:find(BEDWARS_CACHE_HOOK, 1, true) then return end
+	local needle = '\n    local early = store.payloadFetch\n    store.payloadFetch = nil\n'
+	local at = body:find(needle, 1, true)
+	if not at then return end
+	local block = [[
+
+    do
+        local cachePath = (type(shared.PistonwareDevBedwarsCache) == 'string' and shared.PistonwareDevBedwarsCache ~= '')
+            and shared.PistonwareDevBedwarsCache or 'pistonware/games/bedwars.payload.cache'
+        local okCache, cached = pcall(function()
+            if not isfile(cachePath) then return nil end
+            local text = readfile(cachePath)
+            if type(text) ~= 'string' or #text < 8192 then return nil end
+            return text
+        end)
+        if okCache and cached then
+            local cacheFunc, compileError = compileBedwarsSource(cached, 'bedwars.cache')
+            if cacheFunc then
+				bufferCall('print', 'bedwars.cache', 'running cached BedWars payload')
+                return cached, nil, cacheFunc
+            end
+        end
+    end
+]]
+	pcall(writefile, path, body:sub(1, at - 1) .. block .. body:sub(at))
+end
+
 if not isDeveloper then
 	shared.PistonwareDevHttpGet = function(url, nocache)
 		return httpGet(rewriteProjectUrl(url), nocache)
@@ -3123,6 +3158,7 @@ do
 					pcall(writefile, BEDWARS_PAYLOAD_CACHE, body)
 					shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
 					logger:info('payload.cache', 'cached bedwars payload', {bytes = #body})
+					patchBedwarsAdapterCacheHook()
 					return true
 				end
 			end
@@ -3130,6 +3166,7 @@ do
 		end
 		if isfile(BEDWARS_PAYLOAD_CACHE) then
 			shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
+			patchBedwarsAdapterCacheHook()
 			return true
 		end
 		logger:warn('payload.cache', 'could not refresh bedwars payload cache')
@@ -3181,6 +3218,7 @@ do
 
 	if allowDevSkipKey then
 		removeSkipStub()
+		patchBedwarsAdapterCacheHook()
 	end
 
 	shared.PistonwareAuthenticated = nil
