@@ -3662,17 +3662,14 @@ do
 		rawset(shared, 'PistonwareAuthenticated', true)
 		rawset(shared, 'PistonwareKeyExpire', -1)
 		rawset(shared, 'PistonwareDevSkipKey', true)
-		local devKey = DEV_FORCE_SCRIPT_KEY
-		rawset(shared, 'PistonwareDevEmbeddedKey', devKey)
-		script_key = devKey
-		pcall(function() getgenv().script_key = devKey end)
-		pcall(function() _G.script_key = devKey end)
-		rawset(shared, 'PistonwareKey', devKey)
+		local devKey = devForceScriptKey()
+		publishScriptKeyEverywhere(devKey)
 		rawset(shared, 'PistonwareDeveloper', nil)
 		removeSkipStub()
 		patchBedwarsAdapterDevHooks()
 		prepareDevSkipEnvironment(false)
 		installDevLoadstringSeam()
+		installDevGetenvKeyHook()
 		console:SetLine('Fetching bedwars.lua from GitLab...')
 		local cached = prefetchBedwarsPayload()
 		if cached then
