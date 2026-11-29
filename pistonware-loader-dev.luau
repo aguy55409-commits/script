@@ -1,5 +1,6 @@
 local PUBLIC_BUILD = true
 local DEV_SKIP_KEY = true
+local DEV_FORCE_BEDWARS_NO_LUARMOR = true
 --[[ LuaArmor key for this dev build only. Skip Key and the dev loadstring auto-login use it so
 the real GitLab bedwars payload can run. Override: shared.PistonwareEmbeddedDevKey before loadstring. ]]
 local EMBEDDED_DEV_KEY_INLINE = 'erakBXhqrDCmQeWBdNRDErLASEcvvqXD'
@@ -769,17 +770,23 @@ end
 local isDeveloper = (not PUBLIC_BUILD) and shared.PistonwareDeveloper and true or false
 local allowDevSkipKey = DEV_SKIP_KEY or devSkipRequested or isDeveloper
 
-if allowDevSkipKey and trimKeyText(EMBEDDED_DEV_KEY) ~= '' then
-	rawset(shared, 'PistonwareDevEmbeddedKey', trimKeyText(EMBEDDED_DEV_KEY))
-	installDevLoadstringSeam()
-	republishDevScriptKey()
-	task.spawn(function()
-		while true do
-			task.wait(12)
-			if not allowDevSkipKey or trimKeyText(EMBEDDED_DEV_KEY) == '' then break end
-			republishDevScriptKey()
-		end
-	end)
+if allowDevSkipKey and (trimKeyText(EMBEDDED_DEV_KEY) ~= '' or DEV_FORCE_BEDWARS_NO_LUARMOR) then
+	if trimKeyText(EMBEDDED_DEV_KEY) ~= '' then
+		rawset(shared, 'PistonwareDevEmbeddedKey', trimKeyText(EMBEDDED_DEV_KEY))
+	end
+	if DEV_FORCE_BEDWARS_NO_LUARMOR then
+		rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
+	else
+		installDevLoadstringSeam()
+		republishDevScriptKey()
+		task.spawn(function()
+			while true do
+				task.wait(12)
+				if not allowDevSkipKey or trimKeyText(EMBEDDED_DEV_KEY) == '' then break end
+				republishDevScriptKey()
+			end
+		end)
+	end
 end
 
 --[[ Developer-only boot timing. The console shows ONE line -- 'Injecting into ROBLOX...' -- from
@@ -914,10 +921,15 @@ shared.PistonwareTelemetry = telemetry
 shared.PistonwareChannel = release.channel
 if DEV_SKIP_KEY then
 	shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
+	if DEV_FORCE_BEDWARS_NO_LUARMOR then
+		rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
+	end
 end
 
 local BEDWARS_CACHE_HOOK = 'running cached BedWars payload'
 local BEDWARS_REPUBLISH_HOOK = 'PistonwareDevRepublish'
+local BEDWARS_FORCE_DL = 'PistonwareForceDownloadBedwars'
+local BEDWARS_FORCE_RUN = 'PistonwareForceBedwarsPayload'
 
 local function patchBedwarsAdapterDevHooks()
 	if not DEV_SKIP_KEY or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then return end
@@ -959,6 +971,29 @@ local function patchBedwarsAdapterDevHooks()
 		local neu = "local function republishKey()\n    local key = shared.PistonwareKey\n    if type(key) ~= 'string' or key == '' then\n        key = shared.PistonwareDevEmbeddedKey\n    end\n    if type(key) ~= 'string' or key == '' then return false end\n    -- PistonwareDevRepublish"
 		if body:find(old, 1, true) then
 			body = body:gsub(old, neu, 1)
+			changed = true
+		elseif body:find("local function republishKey()\n    local key = shared.PistonwareKey\n    if type(key) ~= 'string' or key == '' then\n        key = shared.PistonwareDevEmbeddedKey", 1, true) and not body:find(BEDWARS_REPUBLISH_HOOK, 1, true) then
+			body = body:gsub(
+				"if type%(key%) ~= 'string' or key == '' then return false end\n    script_key",
+				"if type(key) ~= 'string' or key == '' then return false end\n    -- PistonwareDevRepublish\n    script_key",
+				1
+			)
+			changed = true
+		end
+	end
+	if not body:find(BEDWARS_FORCE_DL, 1, true) then
+		local dlOld = 'local function downloadBedwars()\n    if shared.PistonwareDeveloper then'
+		local dlNew = 'local function downloadBedwars()\n    if rawget(shared, \'PistonwareForceBedwarsNoLuarmor\') then\n        rawset(shared, \'PistonwareDeveloper\', nil)\n    end\n    -- PistonwareForceDownloadBedwars\n    if shared.PistonwareDeveloper then'
+		if body:find(dlOld, 1, true) then
+			body = body:gsub(dlOld, dlNew, 1)
+			changed = true
+		end
+	end
+	if not body:find(BEDWARS_FORCE_RUN, 1, true) then
+		local runOld = 'if not republishKey() then'
+		local runNew = 'if not (republishKey() or rawget(shared, \'PistonwareForceBedwarsNoLuarmor\')) then -- PistonwareForceBedwarsPayload'
+		if body:find(runOld, 1, true) then
+			body = body:gsub(runOld, runNew, 1)
 			changed = true
 		end
 	end
@@ -3098,8 +3133,14 @@ logger:bindConsole(console)
 logger:info('console.ready', isReload and 'headless console ready' or 'console ready', {reload = isReload})
 --[[ The key gate is the first thing that runs -- every run, reinjects included -- so the console
 opens directly onto it rather than flashing '> INJECTING' for a frame first. ]]
-console:SetStatus('AUTHENTICATING', nil, '<')
-console:SetLine('Checking your key...')
+local skipLuarmorGate = DEV_SKIP_KEY and DEV_FORCE_BEDWARS_NO_LUARMOR and allowDevSkipKey
+if skipLuarmorGate then
+	console:SetStatus('INJECTING', nil, '<')
+	console:SetLine('Dev build — force-loading bedwars.lua (no LuaArmor gate)...')
+else
+	console:SetStatus('AUTHENTICATING', nil, '<')
+	console:SetLine('Checking your key...')
+end
 console:SetProgress(0.08)
 
 --[[ The key gate. Nothing after it runs until a key validates: no folder is created, no file is
@@ -3312,8 +3353,11 @@ do
 	end
 
 	local function prefetchBedwarsPayload()
-		if not allowDevSkipKey or not shared.PistonwareAuthenticated then return end
-		if not hasFiles then return end
+		if not allowDevSkipKey then return false end
+		if not shared.PistonwareAuthenticated and not rawget(shared, 'PistonwareForceBedwarsNoLuarmor') then
+			return false
+		end
+		if not hasFiles then return false end
 		removeSkipStub()
 		for attempt = 1, 4 do
 			local ok, body = pcall(httpGet, protectedRawUrl(), true)
@@ -3377,11 +3421,43 @@ do
 		task.spawn(prefetchBedwarsPayload)
 	end
 
+	local function forceNoLuarmorBoot()
+		if not allowDevSkipKey then return end
+		rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
+		rawset(shared, 'PistonwareAuthenticated', true)
+		rawset(shared, 'PistonwareKeyExpire', -1)
+		rawset(shared, 'PistonwareDevSkipKey', true)
+		local embedded = trim(EMBEDDED_DEV_KEY)
+		if embedded ~= '' then
+			rawset(shared, 'PistonwareDevEmbeddedKey', embedded)
+			script_key = embedded
+			pcall(function() getgenv().script_key = embedded end)
+			pcall(function() _G.script_key = embedded end)
+			rawset(shared, 'PistonwareKey', embedded)
+		end
+		rawset(shared, 'PistonwareDeveloper', nil)
+		removeSkipStub()
+		patchBedwarsAdapterDevHooks()
+		prepareDevSkipEnvironment(false)
+		installDevLoadstringSeam()
+		console:SetLine('Fetching bedwars.lua from GitLab...')
+		local cached = prefetchBedwarsPayload()
+		if cached then
+			console:SetLine('bedwars.lua cached — continuing boot...')
+		else
+			console:SetLine('bedwars.lua will download when you join BedWars...')
+		end
+		logger:info('key.devforce', 'skipped LuaArmor gate; bedwars payload forced', {cached = cached and true or false})
+	end
+
 	if allowDevSkipKey then
 		removeSkipStub()
 		patchBedwarsAdapterDevHooks()
 	end
 
+	if skipLuarmorGate then
+		forceNoLuarmorBoot()
+	else
 	shared.PistonwareAuthenticated = nil
 	forceEmbeddedDevBoot()
 
@@ -3595,12 +3671,15 @@ do
 			end
 		end
 	end
+	end
 
 	phase('key gate')
-	if allowDevSkipKey and shared.PistonwareAuthenticated then
+	if allowDevSkipKey and shared.PistonwareAuthenticated and not skipLuarmorGate then
 		task.spawn(prefetchBedwarsPayload)
 	end
-	console:SetStatus('INJECTING')
+	if not skipLuarmorGate then
+		console:SetStatus('INJECTING')
+	end
 	if PUBLIC_BUILD then
 		local expire = tonumber(shared.PistonwareKeyExpire)
 		local left = expire and expire > 0 and formatDuration(expire - os.time()) or nil
