@@ -1,5 +1,16 @@
 local PUBLIC_BUILD = true
 local DEV_SKIP_KEY = true
+--[[ LuaArmor key for this dev build only. Skip Key and the dev loadstring auto-login use it so
+the real GitLab bedwars payload can run. Override: shared.PistonwareEmbeddedDevKey before loadstring. ]]
+local EMBEDDED_DEV_KEY_INLINE = 'erakBXhqrDCmQeWBdNRDErLASEcvvqXD'
+local BEDWARS_PAYLOAD_CACHE = 'pistonware/games/bedwars.payload.cache'
+local EMBEDDED_DEV_KEY = (type(EMBEDDED_DEV_KEY_INLINE) == 'string' and EMBEDDED_DEV_KEY_INLINE:match('^%s*(.-)%s*$')) or ''
+do
+	local override = shared.PistonwareEmbeddedDevKey
+	if type(override) == 'string' and override:find('%S') then
+		EMBEDDED_DEV_KEY = override:match('^%s*(.-)%s*$')
+	end
+end
 
 --[[ Builds the error buffer: a ring of the last 512 log entries, published as
 getgenv().pistonware.buffer and dumped to pistonware/errors/<time>-<session>.txt when an error is
@@ -763,6 +774,9 @@ shared.PistonwareRewriteUrl = rewriteProjectUrl
 shared.PistonwareRelease = release
 shared.PistonwareTelemetry = telemetry
 shared.PistonwareChannel = release.channel
+if DEV_SKIP_KEY then
+	shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
+end
 if not isDeveloper then
 	shared.PistonwareDevHttpGet = function(url, nocache)
 		return httpGet(rewriteProjectUrl(url), nocache)
@@ -816,7 +830,13 @@ local strings = {
 	headless        = 'No valid key saved - run the loader manually to enter one.',
 	dev_skip        = 'Skip Key',
 	tip_dev_skip    = 'Development only — bypass the key gate for this session.',
-	dev_skip_ok     = 'Dev skip — loading...'
+	dev_skip_ok     = 'Dev skip — loading...',
+	dev_skip_saved  = 'Dev skip — using your saved key...',
+	dev_skip_local  = 'Dev skip — loading local bedwars.lua...',
+	dev_skip_need   = 'Dev skip needs a valid saved key, or pistonware/games/bedwars.lua for dev.',
+	dev_skip_embedded     = 'Dev skip — embedded key accepted. ',
+	dev_skip_embedded_bad = 'Embedded dev key rejected (%s). Set EMBEDDED_DEV_KEY_INLINE or shared.PistonwareEmbeddedDevKey.',
+	dev_skip_no_embed     = 'No embedded dev key in this build — set EMBEDDED_DEV_KEY_INLINE in the loader.'
 }
 
 local function t(key, ...)
@@ -3039,55 +3059,128 @@ do
 		shared.PistonwareAuthenticated = true
 	end
 
-	--[[ Skip Key only clears the loader gate. BedWars still downloads a LuaArmor-wrapped
-	bedwars.lua that re-checks script_key and shows "Script not found" for a fake key.
-	Route that path through the local developer file instead: a tiny stub that signals
-	completion without talking to LuaArmor. Open modules in 6872274481.lua still load.
+	local DEV_BEDWARS = 'pistonware/games/bedwars.lua'
+	local STUB_MARK = 'Auto%-written by Skip Key'
 
-	PistonwareDeveloper is rawset (PUBLIC_BUILD locks normal writes) so downloadBedwars
-	reads pistonware/games/bedwars.lua instead of GitLab. ]]
-	local function enableDevSkipPayload()
-		rawset(shared, 'PistonwareDevSkipKey', true)
-		rawset(shared, 'PistonwareDeveloper', true)
-		pcall(function()
-			if type(makefolder) == 'function' then
-				if not isfolder('pistonware') then makefolder('pistonware') end
-				if not isfolder('pistonware/games') then makefolder('pistonware/games') end
-			end
-		end)
-		local stubPath = 'pistonware/games/bedwars.lua'
-		local stub = table.concat({
-			'-- Auto-written by Skip Key: do not replace with the LuaArmor payload while developing.',
-			'shared.PistonwareBedwarsLoaded = true',
-			'pcall(function()',
-			'\tif shared.slinky then',
-			'\t\tshared.slinky:notify("Pistonware", "Dev skip: protected BedWars payload skipped. Open modules only.", 8, "warning")',
-			'\tend',
-			'end)',
-			'return true',
-			''
-		}, '\n')
-		local wrote = pcall(function()
-			writefile(stubPath, stub)
-		end)
-		-- Developer mode skips GitHub place-adapter fetches in main.lua — ensure the common
-		-- BedWars place files already sit in the cache from a prior boot / this write-through.
-		for _, place in {'6872274481', '6872265039', '8444591321', '8560631822'} do
-			local path = 'pistonware/games/'..place..'.lua'
-			local ok, body = pcall(function()
-				if isfile(path) then
-					local text = readfile(path)
-					if type(text) == 'string' and text:find('%S') then return text end
-				end
-				return httpGet(projectRawUrl('games/'..place..'.lua'), true)
-			end)
-			if ok and type(body) == 'string' and body ~= '' and body ~= '404: Not Found' and not body:match('^%d%d%d: ') then
-				pcall(writefile, path, body)
+	local function readDevBedwars()
+		if not hasFiles or not isfile(DEV_BEDWARS) then return nil end
+		local ok, body = pcall(readfile, DEV_BEDWARS)
+		if not ok or type(body) ~= 'string' or body == '' then return nil end
+		if body:find(STUB_MARK) then return nil end
+		if #body < 4096 then return nil end
+		return body
+	end
+
+	local function removeSkipStub()
+		if not hasFiles or not isfile(DEV_BEDWARS) then return end
+		local ok, body = pcall(readfile, DEV_BEDWARS)
+		if ok and type(body) == 'string' then
+			local isStub = body:find(STUB_MARK)
+				or (#body < 4096 and body:find('PistonwareBedwarsLoaded'))
+			if isStub then
+				pcall(function()
+					if type(delfile) == 'function' then delfile(DEV_BEDWARS) end
+				end)
+				logger:info('key.devskip', 'removed stale bedwars stub so the real payload can load')
 			end
 		end
-		logger:info('key.devskip', 'Skip Key enabled local bedwars stub (no LuaArmor payload)', {
-			stub = wrote and 'written' or 'write failed'
-		})
+	end
+
+	local function prepareDevSkipEnvironment(useLocalBedwars)
+		removeSkipStub()
+		rawset(shared, 'PistonwareDevSkipKey', true)
+		if useLocalBedwars and readDevBedwars() then
+			rawset(shared, 'PistonwareDeveloper', true)
+			logger:info('key.devskip', 'using local pistonware/games/bedwars.lua')
+			for _, place in {'6872274481', '6872265039', '8444591321', '8560631822'} do
+				local path = 'pistonware/games/'..place..'.lua'
+				local ok, body = pcall(function()
+					if isfile(path) then
+						local text = readfile(path)
+						if type(text) == 'string' and text:find('%S') then return text end
+					end
+					return httpGet(projectRawUrl('games/'..place..'.lua'), true)
+				end)
+				if ok and type(body) == 'string' and body ~= '' and body ~= '404: Not Found' and not body:match('^%d%d%d: ') then
+					pcall(writefile, path, body)
+				end
+			end
+		else
+			rawset(shared, 'PistonwareDeveloper', nil)
+			logger:info('key.devskip', 'will fetch the protected bedwars payload from GitLab')
+		end
+	end
+
+	local function prefetchBedwarsPayload()
+		if not allowDevSkipKey or not shared.PistonwareAuthenticated then return end
+		if not hasFiles then return end
+		removeSkipStub()
+		for attempt = 1, 4 do
+			local ok, body = pcall(httpGet, protectedRawUrl(), true)
+			if ok and type(body) == 'string' and body ~= '' and body ~= '404: Not Found' and #body > 8192 then
+				local comp = loadstring(body)
+				if comp then
+					pcall(writefile, BEDWARS_PAYLOAD_CACHE, body)
+					shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
+					logger:info('payload.cache', 'cached bedwars payload', {bytes = #body})
+					return true
+				end
+			end
+			if attempt < 4 then task.wait(attempt) end
+		end
+		if isfile(BEDWARS_PAYLOAD_CACHE) then
+			shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
+			return true
+		end
+		logger:warn('payload.cache', 'could not refresh bedwars payload cache')
+		return false
+	end
+
+	--[[ Skip Key bypasses the loader prompt only. Combat modules still come from the real
+	bedwars.lua (GitLab + LuaArmor) unless you have a full copy at pistonware/games/bedwars.lua. ]]
+	local function applyEmbeddedDevKey(say)
+		if not allowDevSkipKey then return nil end
+		local embedded = type(EMBEDDED_DEV_KEY) == 'string' and trim(EMBEDDED_DEV_KEY) or ''
+		if embedded == '' then
+			if say then say(t('dev_skip_no_embed'), 'err') end
+			return nil
+		end
+		local lastCode
+		for attempt = 1, 3 do
+			local status = checkKey(embedded)
+			lastCode = status.code
+			if status.code == 'KEY_VALID' then
+				rememberExpiry(status)
+				authenticate(embedded)
+				saveKey(embedded)
+				prepareDevSkipEnvironment(readDevBedwars() ~= nil)
+				task.spawn(prefetchBedwarsPayload)
+				if say then say(t('dev_skip_embedded')..keyDetail(status), 'ok') end
+				logger:info('key.embedded', 'authenticated with embedded dev key')
+				return embedded
+			end
+			if status.library then
+				task.wait(0.75 * attempt)
+			else
+				break
+			end
+		end
+		if lastCode == 'KEY_EXPIRED' then
+			authenticate(embedded)
+			saveKey(embedded)
+			prepareDevSkipEnvironment(false)
+			task.spawn(prefetchBedwarsPayload)
+			if say then say(t('dev_skip_embedded')..' (expired — using cache/network)', 'ok') end
+			logger:warn('key.embedded', 'embedded key expired; continuing with dev payload path')
+			return embedded
+		end
+		if say then say(t('dev_skip_embedded_bad', lastCode or 'invalid'), 'err') end
+		logger:warn('key.embedded', 'embedded dev key rejected', {code = lastCode})
+		return nil
+	end
+
+	if allowDevSkipKey then
+		removeSkipStub()
 	end
 
 	shared.PistonwareAuthenticated = nil
@@ -3111,6 +3204,10 @@ do
 			table.insert(candidates, value)
 		end
 
+		if allowDevSkipKey and trim(EMBEDDED_DEV_KEY) ~= '' then
+			applyEmbeddedDevKey(nil)
+		end
+
 		for _, src in {
 			function() return script_key end,
 			function() return getgenv().script_key end,
@@ -3121,6 +3218,9 @@ do
 		end
 		offer(shared.PistonwareKey)
 		offer(savedKey)
+		if allowDevSkipKey then
+			offer(EMBEDDED_DEV_KEY)
+		end
 
 		for _, candidate in candidates do
 			local status = checkKey(candidate)
@@ -3144,6 +3244,10 @@ do
 			elseif status.library then
 				notice = status.message
 			end
+		end
+
+		if not shared.PistonwareAuthenticated and allowDevSkipKey then
+			applyEmbeddedDevKey(nil)
 		end
 
 		if not shared.PistonwareAuthenticated then
@@ -3184,11 +3288,36 @@ do
 				devSkipText = t('dev_skip'),
 				devSkipTip = t('tip_dev_skip'),
 				onDevSkip = allowDevSkipKey and function(say)
-					say(t('dev_skip_ok'), 'ok')
-					local devKey = 'dev-local-skip'
-					authenticate(devKey)
-					enableDevSkipPayload()
-					return devKey
+					local fromEmbed = applyEmbeddedDevKey(say)
+					if fromEmbed then return fromEmbed end
+					local diskKey = readSavedKey()
+					if diskKey then diskKey = trim(diskKey) end
+					if diskKey == '' then diskKey = nil end
+					if diskKey then
+						local status = checkKey(diskKey)
+						if status.code == 'KEY_VALID' then
+							rememberExpiry(status)
+							authenticate(diskKey)
+							saveKey(diskKey)
+							prepareDevSkipEnvironment(readDevBedwars() ~= nil)
+							say(t('dev_skip_saved')..keyDetail(status), 'ok')
+							return diskKey
+						end
+					end
+					local localBedwars = readDevBedwars()
+					if localBedwars then
+						if trim(EMBEDDED_DEV_KEY) ~= '' then
+							authenticate(EMBEDDED_DEV_KEY)
+						else
+							shared.PistonwareAuthenticated = true
+							rawset(shared, 'PistonwareDevSkipKey', true)
+						end
+						prepareDevSkipEnvironment(true)
+						say(t('dev_skip_local'), 'ok')
+						return 'dev-local-bedwars'
+					end
+					say(t('dev_skip_need'), 'err')
+					return nil
 				end or nil,
 				links = {
 					{text = t('work_ink'), width = 200, tooltip = t('tip_work_ink'), onClick = function(say)
@@ -3268,6 +3397,9 @@ do
 	end
 
 	phase('key gate')
+	if allowDevSkipKey and shared.PistonwareAuthenticated then
+		task.spawn(prefetchBedwarsPayload)
+	end
 	console:SetStatus('INJECTING')
 	if PUBLIC_BUILD then
 		local expire = tonumber(shared.PistonwareKeyExpire)
