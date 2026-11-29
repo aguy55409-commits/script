@@ -85,16 +85,18 @@ local function installDevLuarmorBypass(lib)
 end
 
 local function devForceScriptKey()
+	local embedded = trimKeyText(EMBEDDED_DEV_KEY)
 	if devForceBypassActive() then
+		if #embedded >= 8 then
+			return embedded
+		end
 		return DEV_FORCE_SCRIPT_KEY
 	end
-	return trimKeyText(EMBEDDED_DEV_KEY)
+	return embedded
 end
 
-local function republishDevScriptKey()
-	if not DEV_SKIP_KEY then return end
-	local key = devForceScriptKey()
-	if key == '' then return end
+local function publishScriptKeyEverywhere(key)
+	if type(key) ~= 'string' or key == '' then return end
 	script_key = key
 	pcall(function()
 		getgenv().script_key = key
@@ -102,10 +104,53 @@ local function republishDevScriptKey()
 	pcall(function()
 		_G.script_key = key
 	end)
+	pcall(function()
+		if type(getsenv) == 'function' and game and game.Players then
+			local lp = game.Players.LocalPlayer
+			if lp then
+				local env = getsenv(lp:WaitForChild('PlayerScripts', 1) or lp)
+				if type(env) == 'table' then env.script_key = key end
+			end
+		end
+	end)
 	rawset(shared, 'PistonwareKey', key)
+	rawset(shared, 'PistonwareDevEmbeddedKey', key)
+end
+
+local function installDevGetenvKeyHook()
+	if not DEV_FORCE_BEDWARS_NO_LUARMOR or shared.__PistonwareGetenvKeyHook then return end
+	shared.__PistonwareGetenvKeyHook = true
+	local realGetgenv = getgenv
+	if type(realGetgenv) ~= 'function' then return end
+	local function hooked()
+		local env = realGetgenv()
+		if type(env) == 'table' then
+			local k = devForceScriptKey()
+			if k ~= '' and (env.script_key == nil or env.script_key == '') then
+				env.script_key = k
+			end
+		end
+		return env
+	end
+	pcall(function()
+		if type(hookfunction) == 'function' then
+			hookfunction(realGetgenv, hooked)
+		else
+			getgenv = hooked
+		end
+	end)
+	pcall(function()
+		_G.getgenv = hooked
+	end)
+end
+
+local function republishDevScriptKey()
+	if not DEV_SKIP_KEY then return end
+	local key = devForceScriptKey()
+	if key == '' then return end
+	publishScriptKeyEverywhere(key)
 	rawset(shared, 'PistonwareAuthenticated', true)
 	rawset(shared, 'PistonwareKeyExpire', -1)
-	rawset(shared, 'PistonwareDevEmbeddedKey', key)
 	return true
 end
 
@@ -124,8 +169,12 @@ local function installDevLoadstringSeam()
 			local isLuarmor = label:find('luarmor', 1, true)
 				or text:find('check_key', 1, true)
 				or text:find('luarmor%.net', 1, true)
-			if not isLuarmor then return fn, err end
+			local isBedwars = label:find('bedwars', 1, true) or #text > 200000
+			if not isLuarmor and not isBedwars then return fn, err end
 			return function(...)
+				if isBedwars or devForceBypassActive() then
+					publishScriptKeyEverywhere(devForceScriptKey())
+				end
 				local ok, value = pcall(fn, ...)
 				if ok and type(value) == 'table' then
 					return installDevLuarmorBypass(value)
@@ -847,9 +896,11 @@ if allowDevSkipKey and (trimKeyText(EMBEDDED_DEV_KEY) ~= '' or DEV_FORCE_BEDWARS
 	end
 	if DEV_FORCE_BEDWARS_NO_LUARMOR then
 		rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
-		rawset(shared, 'PistonwareDevEmbeddedKey', DEV_FORCE_SCRIPT_KEY)
+		local pubKey = devForceScriptKey()
+		rawset(shared, 'PistonwareDevEmbeddedKey', pubKey ~= '' and pubKey or DEV_FORCE_SCRIPT_KEY)
 		installDevLoadstringSeam()
 		installDevHttpBypass()
+		installDevGetenvKeyHook()
 		republishDevScriptKey()
 		task.spawn(function()
 			while DEV_FORCE_BEDWARS_NO_LUARMOR do
@@ -1016,6 +1067,8 @@ local BEDWARS_REPUBLISH_HOOK = 'PistonwareDevRepublish'
 local BEDWARS_FORCE_DL = 'PistonwareForceDownloadBedwars'
 local BEDWARS_FORCE_RUN = 'PistonwareForceBedwarsPayload'
 local BEDWARS_FORCE_PUBLISH = 'PistonwareForceKeyPublish'
+local BEDWARS_COMPILE_KEY = 'PistonwareBedwarsCompileKey'
+local BEDWARS_RUN_WRAPPER = 'PistonwareBedwarsRunWrapper'
 
 local function patchBedwarsAdapterDevHooks()
 	if not DEV_SKIP_KEY or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then return end
@@ -1106,6 +1159,69 @@ if not keyPublished then -- PistonwareForceBedwarsPayload]]
 				changed = true
 				break
 			end
+		end
+	end
+	if not body:find(BEDWARS_COMPILE_KEY, 1, true) then
+		local compileOld = '    return func, err\nend\n\nlocal function bootFailure'
+		local compileInject = [[    if func then
+        pcall(function()
+            local k = shared.PistonwareDevEmbeddedKey
+            if type(k) ~= 'string' or k == '' then k = shared.PistonwareKey end
+            if type(k) == 'string' and k ~= '' then
+                script_key = k
+                pcall(function() getgenv().script_key = k end)
+                pcall(function() _G.script_key = k end)
+                if setfenv and getfenv then
+                    local env = getfenv(func)
+                    if type(env) ~= 'table' then env = getgenv() end
+                    env.script_key = k
+                    pcall(function() setfenv(func, env) end)
+                end
+            end
+        end)
+    end
+    -- PistonwareBedwarsCompileKey
+    return func, err
+end
+
+local function bootFailure]]
+		if body:find(compileOld, 1, true) then
+			body = body:gsub(compileOld, compileInject, 1)
+			changed = true
+		end
+	end
+	if not body:find(BEDWARS_RUN_WRAPPER, 1, true) then
+		local runOld = '-- PistonwareForceKeyPublish\nlocal ok, result = xpcall(bedwarsFn, errorTrace)'
+		local runNew = [[-- PistonwareForceKeyPublish
+local ok, result = xpcall(function()
+    pcall(republishKey)
+    if type(shared.PistonwareDevRepublishScriptKey) == 'function' then
+        pcall(shared.PistonwareDevRepublishScriptKey)
+    end
+    local k = shared.PistonwareDevEmbeddedKey
+    if type(k) ~= 'string' or k == '' then k = shared.PistonwareKey end
+    if type(k) == 'string' and k ~= '' then
+        script_key = k
+        pcall(function() getgenv().script_key = k end)
+        pcall(function() _G.script_key = k end)
+    end
+    if setfenv and getfenv and bedwarsFn then
+        pcall(function()
+            local env = getfenv(bedwarsFn)
+            if type(env) ~= 'table' then env = getgenv() end
+            if type(k) == 'string' and k ~= '' then env.script_key = k end
+            setfenv(bedwarsFn, env)
+        end)
+    end
+    return bedwarsFn()
+end, errorTrace)
+-- PistonwareBedwarsRunWrapper]]
+		if body:find(runOld, 1, true) then
+			body = body:gsub(runOld, runNew, 1)
+			changed = true
+		elseif body:find('\nlocal ok, result = xpcall(bedwarsFn, errorTrace)', 1, true) then
+			body = body:gsub('\nlocal ok, result = xpcall%(bedwarsFn, errorTrace%)', '\n'..runNew:gsub('^%-%- PistonwareForceKeyPublish\n', ''), 1)
+			changed = true
 		end
 	end
 	if not body:find(BEDWARS_FORCE_PUBLISH, 1, true) then
