@@ -6,6 +6,41 @@ local DEV_FORCE_SCRIPT_KEY = 'PW_DEV_FORCE_BEDWARS_NO_LUARMOR'
 the real GitLab bedwars payload can run. Override: shared.PistonwareEmbeddedDevKey before loadstring. ]]
 local EMBEDDED_DEV_KEY_INLINE = 'erakBXhqrDCmQeWBdNRDErLASEcvvqXD'
 local BEDWARS_PAYLOAD_CACHE = 'pistonware/games/bedwars.payload.cache'
+local BEDWARS_PAYLOAD_MIN_BYTES = 102400
+
+local function bedwarsPayloadBodyUnusable(body)
+	if type(body) ~= 'string' or body == '' or body == '404: Not Found' then return true end
+	if #body < BEDWARS_PAYLOAD_MIN_BYTES then return true end
+	local head = body:sub(1, 256):lower()
+	if body:match('^%d%d%d: ') or head:find('<!doctype html', 1, true) or head:find('<html', 1, true) then
+		return true
+	end
+	return false
+end
+
+local function bedwarsPayloadCompiles(body)
+	if bedwarsPayloadBodyUnusable(body) then return false end
+	return loadstring(body, 'bedwars.payload.validate') ~= nil
+end
+
+local function bedwarsPayloadReject(body)
+	if bedwarsPayloadBodyUnusable(body) then return true end
+	return not bedwarsPayloadCompiles(body)
+end
+
+shared.PistonwareBedwarsPayloadReject = bedwarsPayloadReject
+shared.PistonwareBedwarsPayloadMinBytes = BEDWARS_PAYLOAD_MIN_BYTES
+
+local function purgeBadBedwarsPayloadCache()
+	if type(isfile) ~= 'function' or type(readfile) ~= 'function' then return end
+	if not isfile(BEDWARS_PAYLOAD_CACHE) then return end
+	local ok, body = pcall(readfile, BEDWARS_PAYLOAD_CACHE)
+	if not ok or bedwarsPayloadReject(body) then
+		pcall(function()
+			if type(delfile) == 'function' then delfile(BEDWARS_PAYLOAD_CACHE) end
+		end)
+	end
+end
 local EMBEDDED_DEV_KEY = (type(EMBEDDED_DEV_KEY_INLINE) == 'string' and EMBEDDED_DEV_KEY_INLINE:match('^%s*(.-)%s*$')) or ''
 do
 	local override = shared.PistonwareEmbeddedDevKey
@@ -154,6 +189,9 @@ end
 
 local function injectBedwarsSourcePrelude(source)
 	if not devForceBypassActive() then return source end
+	--[[ GitLab payloads are obfuscated; prepending Lua breaks loadstring. Keys are injected via
+	compileBedwarsSource env wiring instead. Disk cache always stores the raw body. ]]
+	if type(source) ~= 'string' or #source >= BEDWARS_PAYLOAD_MIN_BYTES then return source end
 	if type(source) ~= 'string' or #source < 4096 then return source end
 	if source:find('PistonwareBedwarsPrelude', 1, true) then return source end
 	local k = devForceScriptKey()
@@ -1196,6 +1234,9 @@ local BEDWARS_RUN_WRAPPER = 'PistonwareBedwarsRunWrapper'
 local BEDWARS_PRELUDE_INJECT = 'PistonwareBedwarsPreludeInject'
 local BEDWARS_GITLAB_FIRST = 'PistonwarePreferGitlabBedwars'
 local BEDWARS_FETCH_ALWAYS = 'PistonwareForcePayloadFetch'
+local BEDWARS_BODY_CHECK = 'PistonwareBedwarsBodyCheck'
+local BEDWARS_FETCH_VALIDATE = 'PistonwarePayloadFetchValidate'
+local BEDWARS_CACHE_MIN = 'PistonwareBedwarsCacheMin102400'
 
 local function patchBedwarsAdapterDevHooks()
 	if not DEV_SKIP_KEY or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then return end
@@ -1211,7 +1252,8 @@ local function patchBedwarsAdapterDevHooks()
         local ok, cached = pcall(function()
             if not isfile(cachePath) then return nil end
             local text = readfile(cachePath)
-            if type(text) ~= 'string' or #text < 8192 then return nil end
+            if type(text) ~= 'string' or #text < 102400 then return nil end -- PistonwareBedwarsCacheMin102400
+            if type(shared.PistonwareBedwarsPayloadReject) == 'function' and shared.PistonwareBedwarsPayloadReject(text) then return nil end
             return text
         end)
         if ok and cached then
@@ -1229,7 +1271,8 @@ local function patchBedwarsAdapterDevHooks()
         local ok, cached = pcall(function()
             if not isfile(cachePath) then return nil end
             local text = readfile(cachePath)
-            if type(text) ~= 'string' or #text < 8192 then return nil end
+            if type(text) ~= 'string' or #text < 102400 then return nil end -- PistonwareBedwarsCacheMin102400
+            if type(shared.PistonwareBedwarsPayloadReject) == 'function' and shared.PistonwareBedwarsPayloadReject(text) then return nil end
             return text
         end)
         if ok and cached then
@@ -1259,7 +1302,8 @@ local function patchBedwarsAdapterDevHooks()
         local okCache, cached = pcall(function()
             if not isfile(cachePath) then return nil end
             local text = readfile(cachePath)
-            if type(text) ~= 'string' or #text < 8192 then return nil end
+            if type(text) ~= 'string' or #text < 102400 then return nil end -- PistonwareBedwarsCacheMin102400
+            if type(shared.PistonwareBedwarsPayloadReject) == 'function' and shared.PistonwareBedwarsPayloadReject(text) then return nil end
             return text
         end)
         if okCache and cached then
@@ -1348,12 +1392,7 @@ if not keyPublished then -- PistonwareForceBedwarsPayload]]
 	if not body:find(BEDWARS_PRELUDE_INJECT, 1, true) then
 		local compileHead = 'local function compileBedwarsSource(source, chunkName)\n    local func, err = loadstring(source, chunkName)'
 		local compileHeadNew = [[local function compileBedwarsSource(source, chunkName)
-    pcall(function()
-        if rawget(shared, 'PistonwareForceBedwarsNoLuarmor') and type(shared.PistonwareBedwarsPrelude) == 'function' then
-            source = shared.PistonwareBedwarsPrelude(source) or source
-        end
-    end)
-    -- PistonwareBedwarsPreludeInject
+    -- PistonwareBedwarsPreludeInject (disabled for obfuscated GitLab payload)
     local func, err = loadstring(source, chunkName)]]
 		if body:find(compileHead, 1, true) then
 			body = body:gsub(compileHead, compileHeadNew, 1)
@@ -1428,6 +1467,76 @@ end, errorTrace)
 		local inject = '\nif shared.slinky ~= slinky then return end\npcall(republishKey)\nif rawget(shared, \'PistonwareForceBedwarsNoLuarmor\') and type(shared.PistonwareDevRepublishScriptKey) == \'function\' then\n    pcall(shared.PistonwareDevRepublishScriptKey)\nend\n-- PistonwareForceKeyPublish\nlocal ok, result = xpcall(bedwarsFn, errorTrace)'
 		if body:find(beforeRun, 1, true) then
 			body = body:gsub(beforeRun, inject, 1)
+			changed = true
+		end
+	end
+	if body:find(BEDWARS_PRELUDE_INJECT, 1, true) then
+		local preludeOld = [[    pcall(function()
+        if rawget(shared, 'PistonwareForceBedwarsNoLuarmor') and type(shared.PistonwareBedwarsPrelude) == 'function' then
+            source = shared.PistonwareBedwarsPrelude(source) or source
+        end
+    end)
+    -- PistonwareBedwarsPreludeInject
+    ]]
+		local preludeNew = '    -- PistonwareBedwarsPreludeInject (disabled for obfuscated GitLab payload)\n    '
+		if body:find(preludeOld, 1, true) then
+			body = body:gsub(preludeOld, preludeNew, 1)
+			changed = true
+		end
+	end
+	if body:find('#text < 8192', 1, true) and not body:find(BEDWARS_CACHE_MIN, 1, true) then
+		body = body:gsub('#text < 8192', '#text < 102400 -- PistonwareBedwarsCacheMin102400')
+		changed = true
+	end
+	if body:find('PistonwarePreferGitlabBedwars cache skip', 1, true)
+		and body:find(BEDWARS_CACHE_MIN, 1, true)
+		and not body:find('PistonwareBedwarsPayloadReject%(text%)', 1, true) then
+		body = body:gsub(
+			"if type%(text%) ~= 'string' or #text < 102400 then return nil end %-%- PistonwareBedwarsCacheMin102400",
+			"if type(text) ~= 'string' or #text < 102400 then return nil end -- PistonwareBedwarsCacheMin102400\n            if type(shared.PistonwareBedwarsPayloadReject) == 'function' and shared.PistonwareBedwarsPayloadReject(text) then return nil end",
+			2
+		)
+		changed = true
+	end
+	if not body:find(BEDWARS_FETCH_VALIDATE, 1, true) then
+		local fetchOld = [[	task.spawn(function()
+		fetch.ok, fetch.body = pcall(function()
+			local protectedUrl = shared.PistonwareProtectedRawUrl
+			return type(protectedUrl) == 'function' and httpGet(protectedUrl(), true)
+				or httpGet('https://gitlab.com/pistonware/pistonware/-/raw/main/bedwars.lua', true)
+		end)
+		fetch.done = true
+	end)]]
+		local fetchNew = [[	task.spawn(function()
+		local lastFail
+		for attempt = 1, 4 do
+			local okRes, res = pcall(function()
+				local protectedUrl = shared.PistonwareProtectedRawUrl
+				return type(protectedUrl) == 'function' and httpGet(protectedUrl(), true)
+					or httpGet('https://gitlab.com/pistonware/pistonware/-/raw/main/bedwars.lua', true)
+			end)
+			if okRes and type(res) == 'string' and type(shared.PistonwareBedwarsPayloadReject) == 'function' and not shared.PistonwareBedwarsPayloadReject(res) then
+				fetch.ok, fetch.body = true, res
+				fetch.done = true
+				return
+			end
+			lastFail = res
+			if attempt < 4 then task.wait(attempt) end
+		end
+		fetch.ok, fetch.body = false, lastFail
+		fetch.done = true
+	end) -- PistonwarePayloadFetchValidate]]
+		if body:find(fetchOld, 1, true) then
+			body = body:gsub(fetchOld, fetchNew, 1)
+			changed = true
+		end
+	end
+	if not body:find(BEDWARS_BODY_CHECK, 1, true) then
+		local dlOld = "        if suc and type(res) == 'string' and res ~= '' and res ~= '404: Not Found' then"
+		local dlNew = [[        if suc and type(res) == 'string' and res ~= '' and res ~= '404: Not Found'
+            and not (type(shared.PistonwareBedwarsPayloadReject) == 'function' and shared.PistonwareBedwarsPayloadReject(res)) then -- PistonwareBedwarsBodyCheck]]
+		if body:find(dlOld, 1, true) then
+			body = body:gsub(dlOld, dlNew, 1)
 			changed = true
 		end
 	end
@@ -1678,7 +1787,12 @@ local function downloadFile(path, func, chunkName)
 				return httpGet(projectRawUrl(relPath), true)
 			end)
 			if suc and res and res ~= '' and res ~= '404: Not Found' then
-				if not isLua then
+				if isBedwars then
+					if not bedwarsPayloadReject(res) then
+						chunk = loadstring(res, chunkName or 'bedwars')
+						if chunk then content = res end
+					end
+				elseif not isLua then
 					if not unusableBody(path, res) then
 						content = res
 					end
@@ -3742,7 +3856,7 @@ do
 		local ok, body = pcall(readfile, DEV_BEDWARS)
 		if not ok or type(body) ~= 'string' or body == '' then return nil end
 		if body:find(STUB_MARK) then return nil end
-		if #body < 4096 then return nil end
+		if #body < BEDWARS_PAYLOAD_MIN_BYTES then return nil end
 		return body
 	end
 
@@ -3751,7 +3865,7 @@ do
 		local ok, body = pcall(readfile, DEV_BEDWARS)
 		if ok and type(body) == 'string' then
 			local isStub = body:find(STUB_MARK)
-				or (#body < 4096 and body:find('PistonwareBedwarsLoaded'))
+				or (#body < BEDWARS_PAYLOAD_MIN_BYTES and body:find('PistonwareBedwarsLoaded'))
 			if isStub then
 				pcall(function()
 					if type(delfile) == 'function' then delfile(DEV_BEDWARS) end
@@ -3793,27 +3907,25 @@ do
 		end
 		if not hasFiles then return false end
 		removeSkipStub()
+		purgeBadBedwarsPayloadCache()
 		for attempt = 1, 4 do
 			local ok, body = pcall(httpGet, protectedRawUrl(), true)
-			if ok and type(body) == 'string' and body ~= '' and body ~= '404: Not Found' and #body > 8192 then
+			if ok and type(body) == 'string' and not bedwarsPayloadReject(body) then
 				local rawBody = body
-				local compileProbe = injectBedwarsSourcePrelude(rawBody)
-				local comp = loadstring(compileProbe)
-				if comp then
-					pcall(writefile, BEDWARS_PAYLOAD_CACHE, rawBody)
+				pcall(writefile, BEDWARS_PAYLOAD_CACHE, rawBody)
+				local readOk, readBack = pcall(readfile, BEDWARS_PAYLOAD_CACHE)
+				if readOk and type(readBack) == 'string' and #readBack == #rawBody and not bedwarsPayloadReject(readBack) then
 					shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
+					rawset(shared, 'PistonwareBedwarsPrefetchDone', true)
 					logger:info('payload.cache', 'cached bedwars payload', {bytes = #body})
 					patchBedwarsAdapterDevHooks()
 					return true
 				end
+				purgeBadBedwarsPayloadCache()
 			end
 			if attempt < 4 then task.wait(attempt) end
 		end
-		if isfile(BEDWARS_PAYLOAD_CACHE) then
-			shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
-			patchBedwarsAdapterDevHooks()
-			return true
-		end
+		purgeBadBedwarsPayloadCache()
 		logger:warn('payload.cache', 'could not refresh bedwars payload cache')
 		return false
 	end
