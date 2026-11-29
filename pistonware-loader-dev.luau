@@ -1,6 +1,7 @@
 local PUBLIC_BUILD = true
 local DEV_SKIP_KEY = true
 local DEV_FORCE_BEDWARS_NO_LUARMOR = true
+local DEV_FORCE_SCRIPT_KEY = 'PW_DEV_FORCE_BEDWARS_NO_LUARMOR'
 --[[ LuaArmor key for this dev build only. Skip Key and the dev loadstring auto-login use it so
 the real GitLab bedwars payload can run. Override: shared.PistonwareEmbeddedDevKey before loadstring. ]]
 local EMBEDDED_DEV_KEY_INLINE = 'erakBXhqrDCmQeWBdNRDErLASEcvvqXD'
@@ -18,7 +19,14 @@ local function trimKeyText(key)
 	return key:match('^%s*(.-)%s*$') or ''
 end
 
+local function devForceBypassActive()
+	return DEV_FORCE_BEDWARS_NO_LUARMOR == true or rawget(shared, 'PistonwareForceBedwarsNoLuarmor') == true
+end
+
 local function devIsEmbeddedKey(key)
+	if devForceBypassActive() then
+		return true
+	end
 	if not DEV_SKIP_KEY then return false end
 	local embedded = trimKeyText(EMBEDDED_DEV_KEY)
 	if embedded == '' then return false end
@@ -42,26 +50,30 @@ local function installDevLuarmorBypass(lib)
 	if type(lib.check_key) == 'function' then
 		local realCheck = lib.check_key
 		lib.check_key = function(key)
-			if devIsEmbeddedKey(key) then
+			if devForceBypassActive() or devIsEmbeddedKey(key) then
 				return devKeyAcceptedStatus()
 			end
 			local result = realCheck(key)
-			if devIsEmbeddedKey(key) then
-				return devKeyAcceptedStatus()
-			end
-			if type(result) == 'table' and devIsEmbeddedKey(key) then
+			if devForceBypassActive() or devIsEmbeddedKey(key) then
 				return devKeyAcceptedStatus()
 			end
 			return result
 		end
 	end
 	for name, value in pairs(lib) do
-		if type(name) == 'string' and name:lower():find('hwid', 1, true) and type(value) == 'function' and name ~= 'check_key' then
-			lib[name] = function(...)
-				if DEV_SKIP_KEY and trimKeyText(EMBEDDED_DEV_KEY) ~= '' then
-					return true
+		if type(name) == 'string' and type(value) == 'function' and name ~= 'check_key' then
+			local lower = name:lower()
+			if lower:find('hwid', 1, true) or lower:find('check', 1, true) or lower:find('auth', 1, true) or lower:find('verify', 1, true) then
+				local realFn = value
+				lib[name] = function(...)
+					if devForceBypassActive() then
+						if lower:find('check', 1, true) or lower:find('auth', 1, true) or lower:find('verify', 1, true) then
+							return devKeyAcceptedStatus()
+						end
+						return true
+					end
+					return realFn(...)
 				end
-				return value(...)
 			end
 		end
 	end
@@ -72,9 +84,16 @@ local function installDevLuarmorBypass(lib)
 	return lib
 end
 
+local function devForceScriptKey()
+	if devForceBypassActive() then
+		return DEV_FORCE_SCRIPT_KEY
+	end
+	return trimKeyText(EMBEDDED_DEV_KEY)
+end
+
 local function republishDevScriptKey()
 	if not DEV_SKIP_KEY then return end
-	local key = trimKeyText(EMBEDDED_DEV_KEY)
+	local key = devForceScriptKey()
 	if key == '' then return end
 	script_key = key
 	pcall(function()
@@ -135,6 +154,52 @@ local function installDevLoadstringSeam()
 				_G.loadstring = hooked
 			end)
 		end
+	end
+end
+
+local function fakeLuarmorHttpBody(url)
+	if not devForceBypassActive() then return nil end
+	local u = tostring(url):lower()
+	if not u:find('luarmor', 1, true) then return nil end
+	if u:find('check_key', 1, true) or u:find('check%-key', 1, true) or u:find('hwid', 1, true) or u:find('/check', 1, true) then
+		local ok, encoded = pcall(function()
+			return game:GetService('HttpService'):JSONEncode(devKeyAcceptedStatus())
+		end)
+		return ok and encoded or '{"code":"KEY_VALID","data":{"auth_expire":-1}}'
+	end
+	return nil
+end
+
+local function installDevHttpBypass()
+	if not DEV_FORCE_BEDWARS_NO_LUARMOR or shared.__PistonwareDevHttpBypass then return end
+	shared.__PistonwareDevHttpBypass = true
+	local ok, native = pcall(function()
+		return game.HttpGet
+	end)
+	if not ok or type(native) ~= 'function' then return end
+	local function hooked(self, url, ...)
+		local fake = fakeLuarmorHttpBody(url)
+		if fake then return fake end
+		return native(self, url, ...)
+	end
+	pcall(function()
+		if type(hookfunction) == 'function' then
+			hookfunction(native, hooked)
+		else
+			game.HttpGet = hooked
+		end
+	end)
+end
+
+local function wrapDevRequestFn(realFn)
+	if type(realFn) ~= 'function' then return realFn end
+	return function(opts)
+		local url = type(opts) == 'table' and opts.Url or ''
+		local fake = fakeLuarmorHttpBody(url)
+		if fake then
+			return {Success = true, StatusCode = 200, Body = fake}
+		end
+		return realFn(opts)
 	end
 end
 
@@ -700,11 +765,14 @@ pcall(function()
 	for index = 1, 5 do
 		local candidate = candidates[index]
 		if type(candidate) == 'function' then
-			telemetry.requestFn = candidate
+			telemetry.requestFn = wrapDevRequestFn(candidate)
 			break
 		end
 	end
 end)
+if DEV_FORCE_BEDWARS_NO_LUARMOR and type(telemetry.requestFn) == 'function' then
+	telemetry.requestFn = wrapDevRequestFn(telemetry.requestFn)
+end
 
 local function reportError(stage, err, trace, fatal)
 	local message = safeText(err, 1600)
@@ -776,6 +844,9 @@ if allowDevSkipKey and (trimKeyText(EMBEDDED_DEV_KEY) ~= '' or DEV_FORCE_BEDWARS
 	end
 	if DEV_FORCE_BEDWARS_NO_LUARMOR then
 		rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
+		rawset(shared, 'PistonwareDevEmbeddedKey', DEV_FORCE_SCRIPT_KEY)
+		installDevLoadstringSeam()
+		installDevHttpBypass()
 	else
 		installDevLoadstringSeam()
 		republishDevScriptKey()
@@ -884,6 +955,8 @@ back as the file (Real's request hands back an error string rather than a table)
 httpGet in games/6872274481.lua and pistonwareHttpGet in universal.lua: in the public build every
 file's download comes through here (the adapters below), which used to skip those fallbacks. ]]
 local function httpGet(url, nocache)
+	local spoofed = fakeLuarmorHttpBody(url)
+	if spoofed then return spoofed end
 	local ok, body = pcall(function()
 		return game:HttpGet(url, nocache)
 	end)
@@ -904,6 +977,8 @@ local function httpGet(url, nocache)
 	end
 	local send = telemetry.requestFn
 	if not (refused and send) then error(body, 0) end
+	local spoofedReq = fakeLuarmorHttpBody(url)
+	if spoofedReq then return spoofedReq end
 	local response = send({Url = url, Method = 'GET'})
 	local status = type(response) == 'table' and tonumber(response.StatusCode) or nil
 	if type(response) ~= 'table' or response.Success == false or (status and (status < 200 or status > 299))
@@ -3427,14 +3502,12 @@ do
 		rawset(shared, 'PistonwareAuthenticated', true)
 		rawset(shared, 'PistonwareKeyExpire', -1)
 		rawset(shared, 'PistonwareDevSkipKey', true)
-		local embedded = trim(EMBEDDED_DEV_KEY)
-		if embedded ~= '' then
-			rawset(shared, 'PistonwareDevEmbeddedKey', embedded)
-			script_key = embedded
-			pcall(function() getgenv().script_key = embedded end)
-			pcall(function() _G.script_key = embedded end)
-			rawset(shared, 'PistonwareKey', embedded)
-		end
+		local devKey = DEV_FORCE_SCRIPT_KEY
+		rawset(shared, 'PistonwareDevEmbeddedKey', devKey)
+		script_key = devKey
+		pcall(function() getgenv().script_key = devKey end)
+		pcall(function() _G.script_key = devKey end)
+		rawset(shared, 'PistonwareKey', devKey)
 		rawset(shared, 'PistonwareDeveloper', nil)
 		removeSkipStub()
 		patchBedwarsAdapterDevHooks()
