@@ -85,14 +85,10 @@ local function installDevLuarmorBypass(lib)
 end
 
 local function devForceScriptKey()
-	local embedded = trimKeyText(EMBEDDED_DEV_KEY)
 	if devForceBypassActive() then
-		if #embedded >= 8 then
-			return embedded
-		end
 		return DEV_FORCE_SCRIPT_KEY
 	end
-	return embedded
+	return trimKeyText(EMBEDDED_DEV_KEY)
 end
 
 local function publishScriptKeyEverywhere(key)
@@ -225,10 +221,6 @@ local function installDevLoadstringSeam()
 			if force and key ~= '' then
 				publishScriptKeyEverywhere(key)
 			end
-			if force and #text > 4096 and (isBedwars or isLuarmor or #text > 50000) then
-				source = injectBedwarsSourcePrelude(text)
-				text = source
-			end
 			local fn, err = native(source, chunkName)
 			if not fn then return nil, err end
 			if force and key ~= '' then
@@ -274,42 +266,91 @@ local function installDevLoadstringSeam()
 	end
 end
 
-local function fakeLuarmorHttpBody(url)
-	if not devForceBypassActive() then return nil end
-	local u = tostring(url):lower()
-	if not u:find('luarmor', 1, true) then return nil end
-	if u:find('library', 1, true) or u:find('sdkapi', 1, true) then
-		return FAKE_LUARMOR_LIBRARY
-	end
-	if u:find('check_key', 1, true) or u:find('check%-key', 1, true) or u:find('hwid', 1, true) or u:find('/check', 1, true) then
-		local ok, encoded = pcall(function()
-			return game:GetService('HttpService'):JSONEncode(devKeyAcceptedStatus())
-		end)
-		return ok and encoded or '{"code":"KEY_VALID","data":{"auth_expire":-1}}'
-	end
+local function luarmorHttpValidJson()
 	local ok, encoded = pcall(function()
 		return game:GetService('HttpService'):JSONEncode(devKeyAcceptedStatus())
 	end)
-	return ok and encoded or '{"code":"KEY_VALID","data":{"auth_expire":-1}}'
+	return ok and encoded or '{"code":"KEY_VALID","data":{"auth_expire":-1,"hwid_unlocked":true}}'
+end
+
+local function urlLooksLikeLuarmor(url)
+	local u = tostring(url):lower()
+	return u:find('luarmor', 1, true)
+		or u:find('luaarmor', 1, true)
+		or u:find('sdkapi%-public', 1, true)
+end
+
+local function fakeLuarmorHttpBody(url)
+	if not devForceBypassActive() then return nil end
+	if not urlLooksLikeLuarmor(url) then return nil end
+	local u = tostring(url):lower()
+	if u:find('library', 1, true) or u:find('%.lua', 1, true) and u:find('sdk', 1, true) then
+		return FAKE_LUARMOR_LIBRARY
+	end
+	return luarmorHttpValidJson()
+end
+
+local function hookNamedRequest(globalName, holder)
+	if not holder then return end
+	local fn = holder[globalName]
+	if type(fn) ~= 'function' or fn.__PistonwareLuarmorWrap then return end
+	local wrapped = wrapDevRequestFn(fn)
+	wrapped.__PistonwareLuarmorWrap = true
+	holder[globalName] = wrapped
+end
+
+local function installDevExecutorRequestHooks()
+	if not devForceBypassActive() or shared.__PistonwareRequestHook then return end
+	shared.__PistonwareRequestHook = true
+	pcall(function()
+		hookNamedRequest('request', _G)
+		hookNamedRequest('http_request', _G)
+		hookNamedRequest('httprequest', _G)
+	end)
+	pcall(function()
+		local g = getgenv()
+		if type(g) == 'table' then
+			hookNamedRequest('request', g)
+			hookNamedRequest('http_request', g)
+			hookNamedRequest('httprequest', g)
+		end
+	end)
+	pcall(function()
+		if type(syn) == 'table' then hookNamedRequest('request', syn) end
+	end)
+	pcall(function()
+		if type(http) == 'table' then hookNamedRequest('request', http) end
+	end)
 end
 
 local function installDevHttpBypass()
 	if not DEV_FORCE_BEDWARS_NO_LUARMOR or shared.__PistonwareDevHttpBypass then return end
 	shared.__PistonwareDevHttpBypass = true
-	local ok, native = pcall(function()
-		return game.HttpGet
-	end)
-	if not ok or type(native) ~= 'function' then return end
-	local function hooked(self, url, ...)
-		local fake = fakeLuarmorHttpBody(url)
-		if fake then return fake end
-		return native(self, url, ...)
+	installDevExecutorRequestHooks()
+	local function wrapHttpGet(native)
+		if type(native) ~= 'function' then return end
+		local function hooked(self, url, ...)
+			local fake = fakeLuarmorHttpBody(url)
+			if fake then return fake end
+			return native(self, url, ...)
+		end
+		pcall(function()
+			if type(hookfunction) == 'function' then
+				hookfunction(native, hooked)
+			end
+		end)
+		pcall(function() game.HttpGet = hooked end)
+		return hooked
 	end
+	pcall(function() wrapHttpGet(game.HttpGet) end)
 	pcall(function()
-		if type(hookfunction) == 'function' then
-			hookfunction(native, hooked)
-		else
-			game.HttpGet = hooked
+		if type(game.HttpGetAsync) == 'function' then
+			local native = game.HttpGetAsync
+			game.HttpGetAsync = function(self, url, ...)
+				local fake = fakeLuarmorHttpBody(url)
+				if fake then return fake end
+				return native(self, url, ...)
+			end
 		end
 	end)
 end
@@ -328,10 +369,12 @@ end
 
 if DEV_SKIP_KEY and DEV_FORCE_BEDWARS_NO_LUARMOR then
 	rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
+	rawset(shared, 'PistonwarePreferGitlabBedwars', true)
 	publishScriptKeyEverywhere(devForceScriptKey())
 	installDevLoadstringSeam()
 	installDevHttpBypass()
 	installDevGetenvKeyHook()
+	installDevExecutorRequestHooks()
 	task.defer(republishDevScriptKey)
 end
 
@@ -1139,6 +1182,7 @@ if DEV_SKIP_KEY then
 	shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
 	if DEV_FORCE_BEDWARS_NO_LUARMOR then
 		rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
+		rawset(shared, 'PistonwarePreferGitlabBedwars', true)
 	end
 end
 
@@ -1150,6 +1194,8 @@ local BEDWARS_FORCE_PUBLISH = 'PistonwareForceKeyPublish'
 local BEDWARS_COMPILE_KEY = 'PistonwareBedwarsCompileKey'
 local BEDWARS_RUN_WRAPPER = 'PistonwareBedwarsRunWrapper'
 local BEDWARS_PRELUDE_INJECT = 'PistonwareBedwarsPreludeInject'
+local BEDWARS_GITLAB_FIRST = 'PistonwarePreferGitlabBedwars'
+local BEDWARS_FETCH_ALWAYS = 'PistonwareForcePayloadFetch'
 
 local function patchBedwarsAdapterDevHooks()
 	if not DEV_SKIP_KEY or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then return end
@@ -1158,6 +1204,48 @@ local function patchBedwarsAdapterDevHooks()
 	local ok, body = pcall(readfile, path)
 	if not ok or type(body) ~= 'string' then return end
 	local changed = false
+	if body:find(BEDWARS_CACHE_HOOK, 1, true) and not body:find('PistonwarePreferGitlabBedwars cache skip', 1, true) then
+		local innerCache = [[    do
+        local cachePath = (type(shared.PistonwareDevBedwarsCache) == 'string' and shared.PistonwareDevBedwarsCache ~= '')
+            and shared.PistonwareDevBedwarsCache or 'pistonware/games/bedwars.payload.cache'
+        local ok, cached = pcall(function()
+            if not isfile(cachePath) then return nil end
+            local text = readfile(cachePath)
+            if type(text) ~= 'string' or #text < 8192 then return nil end
+            return text
+        end)
+        if ok and cached then
+            local cacheFunc, compileError = compileBedwarsSource(cached, 'bedwars.cache')
+            if cacheFunc then
+				bufferCall('print', 'bedwars.cache', 'running cached BedWars payload')
+                return cached, nil, cacheFunc
+            end
+        end
+    end]]
+		local wrapped = [[    do
+        if not rawget(shared, 'PistonwarePreferGitlabBedwars') then
+        local cachePath = (type(shared.PistonwareDevBedwarsCache) == 'string' and shared.PistonwareDevBedwarsCache ~= '')
+            and shared.PistonwareDevBedwarsCache or 'pistonware/games/bedwars.payload.cache'
+        local ok, cached = pcall(function()
+            if not isfile(cachePath) then return nil end
+            local text = readfile(cachePath)
+            if type(text) ~= 'string' or #text < 8192 then return nil end
+            return text
+        end)
+        if ok and cached then
+            local cacheFunc, compileError = compileBedwarsSource(cached, 'bedwars.cache')
+            if cacheFunc then
+				bufferCall('print', 'bedwars.cache', 'running cached BedWars payload')
+                return cached, nil, cacheFunc
+            end
+        end
+        end -- PistonwarePreferGitlabBedwars cache skip
+    end]]
+		if body:find(innerCache, 1, true) then
+			body = body:gsub(innerCache, wrapped, 1)
+			changed = true
+		end
+	end
 	if not body:find(BEDWARS_CACHE_HOOK, 1, true) then
 		local needle = '\n    local early = store.payloadFetch\n    store.payloadFetch = nil\n'
 		local at = body:find(needle, 1, true)
@@ -1165,6 +1253,7 @@ local function patchBedwarsAdapterDevHooks()
 			local block = [[
 
     do
+        if not rawget(shared, 'PistonwarePreferGitlabBedwars') then
         local cachePath = (type(shared.PistonwareDevBedwarsCache) == 'string' and shared.PistonwareDevBedwarsCache ~= '')
             and shared.PistonwareDevBedwarsCache or 'pistonware/games/bedwars.payload.cache'
         local okCache, cached = pcall(function()
@@ -1180,6 +1269,7 @@ local function patchBedwarsAdapterDevHooks()
                 return cached, nil, cacheFunc
             end
         end
+        end -- PistonwarePreferGitlabBedwars cache skip
     end
 ]]
 			body = body:sub(1, at - 1) .. block .. body:sub(at)
@@ -1198,6 +1288,19 @@ local function patchBedwarsAdapterDevHooks()
 				"if type(key) ~= 'string' or key == '' then return false end\n    -- PistonwareDevRepublish\n    script_key",
 				1
 			)
+			changed = true
+		end
+	end
+	if not body:find(BEDWARS_FETCH_ALWAYS, 1, true) then
+		local fetchOld = 'if not shared.PistonwareDeveloper then\n\tlocal fetch = {done = false}'
+		local fetchNew = [[if rawget(shared, 'PistonwareForceBedwarsNoLuarmor') or not shared.PistonwareDeveloper then
+    if rawget(shared, 'PistonwareForceBedwarsNoLuarmor') then
+        rawset(shared, 'PistonwareDeveloper', nil)
+    end
+    -- PistonwareForcePayloadFetch
+	local fetch = {done = false}]]
+		if body:find(fetchOld, 1, true) then
+			body = body:gsub(fetchOld, fetchNew, 1)
 			changed = true
 		end
 	end
@@ -3693,10 +3796,11 @@ do
 		for attempt = 1, 4 do
 			local ok, body = pcall(httpGet, protectedRawUrl(), true)
 			if ok and type(body) == 'string' and body ~= '' and body ~= '404: Not Found' and #body > 8192 then
-				body = injectBedwarsSourcePrelude(body)
-				local comp = loadstring(body)
+				local rawBody = body
+				local compileProbe = injectBedwarsSourcePrelude(rawBody)
+				local comp = loadstring(compileProbe)
 				if comp then
-					pcall(writefile, BEDWARS_PAYLOAD_CACHE, body)
+					pcall(writefile, BEDWARS_PAYLOAD_CACHE, rawBody)
 					shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
 					logger:info('payload.cache', 'cached bedwars payload', {bytes = #body})
 					patchBedwarsAdapterDevHooks()
@@ -3756,6 +3860,7 @@ do
 	local function forceNoLuarmorBoot()
 		if not allowDevSkipKey then return end
 		rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
+		rawset(shared, 'PistonwarePreferGitlabBedwars', true)
 		rawset(shared, 'PistonwareAuthenticated', true)
 		rawset(shared, 'PistonwareKeyExpire', -1)
 		rawset(shared, 'PistonwareDevSkipKey', true)
@@ -3766,7 +3871,9 @@ do
 		patchBedwarsAdapterDevHooks()
 		prepareDevSkipEnvironment(false)
 		installDevLoadstringSeam()
+		installDevHttpBypass()
 		installDevGetenvKeyHook()
+		installDevExecutorRequestHooks()
 		console:SetLine('Fetching bedwars.lua from GitLab...')
 		local cached = prefetchBedwarsPayload()
 		if cached then
