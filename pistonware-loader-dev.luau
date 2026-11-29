@@ -3036,8 +3036,45 @@ do
 	end
 
 	local api, apiCooldown, apiFailure, apiDetail
+
+	local function devKeyAcceptedStatus()
+		return {
+			code = 'KEY_VALID',
+			data = {
+				auth_expire = -1,
+				note = 'Dev embedded (loader)',
+			},
+		}
+	end
+
+	local function isEmbeddedDevKey(key)
+		if not allowDevSkipKey or type(key) ~= 'string' then return false end
+		local embedded = trim(EMBEDDED_DEV_KEY)
+		if embedded == '' then return false end
+		return trim(key) == embedded
+	end
+
+	local function installDevLuarmorBypass(lib)
+		if not allowDevSkipKey or type(lib) ~= 'table' or type(lib.check_key) ~= 'function' then
+			return lib
+		end
+		if lib.__PistonwareDevKeyBypass then return lib end
+		local realCheck = lib.check_key
+		lib.check_key = function(key)
+			if isEmbeddedDevKey(key) then
+				return devKeyAcceptedStatus()
+			end
+			return realCheck(key)
+		end
+		lib.__PistonwareDevKeyBypass = true
+		pcall(function()
+			getgenv().PistonwareLuarmorLib = lib
+		end)
+		return lib
+	end
+
 	local function getApi()
-		if api then return api end
+		if api then return installDevLuarmorBypass(api) end
 		if apiCooldown and os.clock() < apiCooldown then return nil end
 
 		for attempt = 1, 3 do
@@ -3072,42 +3109,6 @@ do
 		apiCooldown = os.clock() + 5
 		logger:warn('key.library', 'could not load the LuaArmor SDK', {reason = apiFailure, detail = apiDetail})
 		return nil
-	end
-
-	local function devKeyAcceptedStatus()
-		return {
-			code = 'KEY_VALID',
-			data = {
-				auth_expire = -1,
-				note = 'Dev embedded (loader)',
-			},
-		}
-	end
-
-	local function isEmbeddedDevKey(key)
-		if not allowDevSkipKey or type(key) ~= 'string' then return false end
-		local embedded = trim(EMBEDDED_DEV_KEY)
-		if embedded == '' then return false end
-		return trim(key) == embedded
-	end
-
-	function installDevLuarmorBypass(lib)
-		if not allowDevSkipKey or type(lib) ~= 'table' or type(lib.check_key) ~= 'function' then
-			return lib
-		end
-		if lib.__PistonwareDevKeyBypass then return lib end
-		local realCheck = lib.check_key
-		lib.check_key = function(key)
-			if isEmbeddedDevKey(key) then
-				return devKeyAcceptedStatus()
-			end
-			return realCheck(key)
-		end
-		lib.__PistonwareDevKeyBypass = true
-		pcall(function()
-			getgenv().PistonwareLuarmorLib = lib
-		end)
-		return lib
 	end
 
 	local function checkKey(key)
