@@ -106,7 +106,10 @@ local function republishDevScriptKey()
 	rawset(shared, 'PistonwareAuthenticated', true)
 	rawset(shared, 'PistonwareKeyExpire', -1)
 	rawset(shared, 'PistonwareDevEmbeddedKey', key)
+	return true
 end
+
+shared.PistonwareDevRepublishScriptKey = republishDevScriptKey
 
 local function installDevLoadstringSeam()
 	if not DEV_SKIP_KEY or shared.__PistonwareLoadstringSeam then return end
@@ -847,6 +850,13 @@ if allowDevSkipKey and (trimKeyText(EMBEDDED_DEV_KEY) ~= '' or DEV_FORCE_BEDWARS
 		rawset(shared, 'PistonwareDevEmbeddedKey', DEV_FORCE_SCRIPT_KEY)
 		installDevLoadstringSeam()
 		installDevHttpBypass()
+		republishDevScriptKey()
+		task.spawn(function()
+			while DEV_FORCE_BEDWARS_NO_LUARMOR do
+				task.wait(8)
+				republishDevScriptKey()
+			end
+		end)
 	else
 		installDevLoadstringSeam()
 		republishDevScriptKey()
@@ -1005,6 +1015,7 @@ local BEDWARS_CACHE_HOOK = 'running cached BedWars payload'
 local BEDWARS_REPUBLISH_HOOK = 'PistonwareDevRepublish'
 local BEDWARS_FORCE_DL = 'PistonwareForceDownloadBedwars'
 local BEDWARS_FORCE_RUN = 'PistonwareForceBedwarsPayload'
+local BEDWARS_FORCE_PUBLISH = 'PistonwareForceKeyPublish'
 
 local function patchBedwarsAdapterDevHooks()
 	if not DEV_SKIP_KEY or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then return end
@@ -1064,11 +1075,44 @@ local function patchBedwarsAdapterDevHooks()
 			changed = true
 		end
 	end
-	if not body:find(BEDWARS_FORCE_RUN, 1, true) then
-		local runOld = 'if not republishKey() then'
-		local runNew = 'if not (republishKey() or rawget(shared, \'PistonwareForceBedwarsNoLuarmor\')) then -- PistonwareForceBedwarsPayload'
-		if body:find(runOld, 1, true) then
-			body = body:gsub(runOld, runNew, 1)
+	local forceKeyBlock = [[
+local keyPublished = republishKey()
+if not keyPublished and rawget(shared, 'PistonwareForceBedwarsNoLuarmor') then
+    pcall(function()
+        local k = shared.PistonwareDevEmbeddedKey
+        if type(k) ~= 'string' or k == '' then k = shared.PistonwareKey end
+        if type(k) ~= 'string' or k == '' then k = 'PW_DEV_FORCE_BEDWARS_NO_LUARMOR' end
+        rawset(shared, 'PistonwareKey', k)
+        rawset(shared, 'PistonwareDevEmbeddedKey', k)
+        script_key = k
+        pcall(function() getgenv().script_key = k end)
+        pcall(function() _G.script_key = k end)
+        if type(shared.PistonwareDevRepublishScriptKey) == 'function' then
+            shared.PistonwareDevRepublishScriptKey()
+        end
+    end)
+    keyPublished = true
+end
+if not keyPublished then -- PistonwareForceBedwarsPayload]]
+	if body:find(BEDWARS_FORCE_RUN, 1, true) and not body:find(BEDWARS_FORCE_PUBLISH, 1, true) then
+		local patterns = {
+			'if not %(republishKey%(%) or rawget%(shared, [^\n]+) then %-%- PistonwareForceBedwarsPayload',
+			'if not republishKey%(%) then',
+		}
+		for _, pat in patterns do
+			local start, finish = body:find(pat)
+			if start then
+				body = body:sub(1, start - 1) .. forceKeyBlock .. body:sub(finish + 1)
+				changed = true
+				break
+			end
+		end
+	end
+	if not body:find(BEDWARS_FORCE_PUBLISH, 1, true) then
+		local beforeRun = '\nif shared.slinky ~= slinky then return end\nlocal ok, result = xpcall(bedwarsFn, errorTrace)'
+		local inject = '\nif shared.slinky ~= slinky then return end\npcall(republishKey)\nif rawget(shared, \'PistonwareForceBedwarsNoLuarmor\') and type(shared.PistonwareDevRepublishScriptKey) == \'function\' then\n    pcall(shared.PistonwareDevRepublishScriptKey)\nend\n-- PistonwareForceKeyPublish\nlocal ok, result = xpcall(bedwarsFn, errorTrace)'
+		if body:find(beforeRun, 1, true) then
+			body = body:gsub(beforeRun, inject, 1)
 			changed = true
 		end
 	end
