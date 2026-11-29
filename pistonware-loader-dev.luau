@@ -117,6 +117,58 @@ local function publishScriptKeyEverywhere(key)
 	rawset(shared, 'PistonwareDevEmbeddedKey', key)
 end
 
+local FAKE_LUARMOR_LIBRARY = [=[
+return (function()
+	local lib = {}
+	function lib.check_key(key)
+		return { code = "KEY_VALID", data = { auth_expire = -1, note = "Pistonware dev" } }
+	end
+	return lib
+end)()
+]=]
+
+local function bindKeyToLoadedFunc(fn, key)
+	if type(fn) ~= 'function' or type(key) ~= 'string' or key == '' then return fn end
+	pcall(function()
+		if getfenv and setfenv then
+			local env = getfenv(fn)
+			if type(env) ~= 'table' then
+				env = {}
+			end
+			env.script_key = key
+			local g = getgenv()
+			if type(g) == 'table' then
+				for name, val in pairs(g) do
+					if env[name] == nil then
+						env[name] = val
+					end
+				end
+			end
+			if type(_G) == 'table' then
+				env._G = _G
+				if _G.script_key == nil then _G.script_key = key end
+			end
+			env.shared = shared
+			env.getgenv = getgenv
+			setfenv(fn, env)
+		end
+	end)
+	return fn
+end
+
+local function injectBedwarsSourcePrelude(source)
+	if not devForceBypassActive() then return source end
+	if type(source) ~= 'string' or #source < 4096 then return source end
+	if source:find('PistonwareBedwarsPrelude', 1, true) then return source end
+	local k = devForceScriptKey()
+	if k == '' then return source end
+	local esc = k:gsub('\\', '\\\\'):gsub('"', '\\"')
+	local prelude = ('--[[PistonwareBedwarsPrelude]] do local __pk="%s" script_key=__pk pcall(function() getgenv().script_key=__pk end) pcall(function() _G.script_key=__pk end) rawset(shared,"PistonwareKey",__pk) rawset(shared,"PistonwareDevEmbeddedKey",__pk) end;\n'):format(esc)
+	return prelude .. source
+end
+
+shared.PistonwareBedwarsPrelude = injectBedwarsSourcePrelude
+
 local function installDevGetenvKeyHook()
 	if not DEV_FORCE_BEDWARS_NO_LUARMOR or shared.__PistonwareGetenvKeyHook then return end
 	shared.__PistonwareGetenvKeyHook = true
@@ -162,18 +214,31 @@ local function installDevLoadstringSeam()
 	local function wrap(native)
 		if type(native) ~= 'function' then return nil end
 		return function(source, chunkName)
-			local fn, err = native(source, chunkName)
-			if not fn then return nil, err end
 			local text = type(source) == 'string' and source or ''
 			local label = type(chunkName) == 'string' and chunkName:lower() or ''
+			local force = devForceBypassActive()
+			local key = devForceScriptKey()
 			local isLuarmor = label:find('luarmor', 1, true)
 				or text:find('check_key', 1, true)
 				or text:find('luarmor%.net', 1, true)
 			local isBedwars = label:find('bedwars', 1, true) or #text > 200000
-			if not isLuarmor and not isBedwars then return fn, err end
+			if force and key ~= '' then
+				publishScriptKeyEverywhere(key)
+			end
+			if force and #text > 4096 and (isBedwars or isLuarmor or #text > 50000) then
+				source = injectBedwarsSourcePrelude(text)
+				text = source
+			end
+			local fn, err = native(source, chunkName)
+			if not fn then return nil, err end
+			if force and key ~= '' then
+				bindKeyToLoadedFunc(fn, key)
+			end
+			if not force and not isLuarmor and not isBedwars then return fn, err end
 			return function(...)
-				if isBedwars or devForceBypassActive() then
+				if force or isBedwars then
 					publishScriptKeyEverywhere(devForceScriptKey())
+					bindKeyToLoadedFunc(fn, devForceScriptKey())
 				end
 				local ok, value = pcall(fn, ...)
 				if ok and type(value) == 'table' then
@@ -213,13 +278,19 @@ local function fakeLuarmorHttpBody(url)
 	if not devForceBypassActive() then return nil end
 	local u = tostring(url):lower()
 	if not u:find('luarmor', 1, true) then return nil end
+	if u:find('library', 1, true) or u:find('sdkapi', 1, true) then
+		return FAKE_LUARMOR_LIBRARY
+	end
 	if u:find('check_key', 1, true) or u:find('check%-key', 1, true) or u:find('hwid', 1, true) or u:find('/check', 1, true) then
 		local ok, encoded = pcall(function()
 			return game:GetService('HttpService'):JSONEncode(devKeyAcceptedStatus())
 		end)
 		return ok and encoded or '{"code":"KEY_VALID","data":{"auth_expire":-1}}'
 	end
-	return nil
+	local ok, encoded = pcall(function()
+		return game:GetService('HttpService'):JSONEncode(devKeyAcceptedStatus())
+	end)
+	return ok and encoded or '{"code":"KEY_VALID","data":{"auth_expire":-1}}'
 end
 
 local function installDevHttpBypass()
@@ -253,6 +324,15 @@ local function wrapDevRequestFn(realFn)
 		end
 		return realFn(opts)
 	end
+end
+
+if DEV_SKIP_KEY and DEV_FORCE_BEDWARS_NO_LUARMOR then
+	rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
+	publishScriptKeyEverywhere(devForceScriptKey())
+	installDevLoadstringSeam()
+	installDevHttpBypass()
+	installDevGetenvKeyHook()
+	task.defer(republishDevScriptKey)
 end
 
 --[[ Builds the error buffer: a ring of the last 512 log entries, published as
@@ -1069,6 +1149,7 @@ local BEDWARS_FORCE_RUN = 'PistonwareForceBedwarsPayload'
 local BEDWARS_FORCE_PUBLISH = 'PistonwareForceKeyPublish'
 local BEDWARS_COMPILE_KEY = 'PistonwareBedwarsCompileKey'
 local BEDWARS_RUN_WRAPPER = 'PistonwareBedwarsRunWrapper'
+local BEDWARS_PRELUDE_INJECT = 'PistonwareBedwarsPreludeInject'
 
 local function patchBedwarsAdapterDevHooks()
 	if not DEV_SKIP_KEY or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then return end
@@ -1159,6 +1240,21 @@ if not keyPublished then -- PistonwareForceBedwarsPayload]]
 				changed = true
 				break
 			end
+		end
+	end
+	if not body:find(BEDWARS_PRELUDE_INJECT, 1, true) then
+		local compileHead = 'local function compileBedwarsSource(source, chunkName)\n    local func, err = loadstring(source, chunkName)'
+		local compileHeadNew = [[local function compileBedwarsSource(source, chunkName)
+    pcall(function()
+        if rawget(shared, 'PistonwareForceBedwarsNoLuarmor') and type(shared.PistonwareBedwarsPrelude) == 'function' then
+            source = shared.PistonwareBedwarsPrelude(source) or source
+        end
+    end)
+    -- PistonwareBedwarsPreludeInject
+    local func, err = loadstring(source, chunkName)]]
+		if body:find(compileHead, 1, true) then
+			body = body:gsub(compileHead, compileHeadNew, 1)
+			changed = true
 		end
 	end
 	if not body:find(BEDWARS_COMPILE_KEY, 1, true) then
@@ -3597,6 +3693,7 @@ do
 		for attempt = 1, 4 do
 			local ok, body = pcall(httpGet, protectedRawUrl(), true)
 			if ok and type(body) == 'string' and body ~= '' and body ~= '404: Not Found' and #body > 8192 then
+				body = injectBedwarsSourcePrelude(body)
 				local comp = loadstring(body)
 				if comp then
 					pcall(writefile, BEDWARS_PAYLOAD_CACHE, body)
