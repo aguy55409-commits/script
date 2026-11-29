@@ -3039,6 +3039,57 @@ do
 		shared.PistonwareAuthenticated = true
 	end
 
+	--[[ Skip Key only clears the loader gate. BedWars still downloads a LuaArmor-wrapped
+	bedwars.lua that re-checks script_key and shows "Script not found" for a fake key.
+	Route that path through the local developer file instead: a tiny stub that signals
+	completion without talking to LuaArmor. Open modules in 6872274481.lua still load.
+
+	PistonwareDeveloper is rawset (PUBLIC_BUILD locks normal writes) so downloadBedwars
+	reads pistonware/games/bedwars.lua instead of GitLab. ]]
+	local function enableDevSkipPayload()
+		rawset(shared, 'PistonwareDevSkipKey', true)
+		rawset(shared, 'PistonwareDeveloper', true)
+		pcall(function()
+			if type(makefolder) == 'function' then
+				if not isfolder('pistonware') then makefolder('pistonware') end
+				if not isfolder('pistonware/games') then makefolder('pistonware/games') end
+			end
+		end)
+		local stubPath = 'pistonware/games/bedwars.lua'
+		local stub = table.concat({
+			'-- Auto-written by Skip Key: do not replace with the LuaArmor payload while developing.',
+			'shared.PistonwareBedwarsLoaded = true',
+			'pcall(function()',
+			'\tif shared.slinky then',
+			'\t\tshared.slinky:notify("Pistonware", "Dev skip: protected BedWars payload skipped. Open modules only.", 8, "warning")',
+			'\tend',
+			'end)',
+			'return true',
+			''
+		}, '\n')
+		local wrote = pcall(function()
+			writefile(stubPath, stub)
+		end)
+		-- Developer mode skips GitHub place-adapter fetches in main.lua — ensure the common
+		-- BedWars place files already sit in the cache from a prior boot / this write-through.
+		for _, place in {'6872274481', '6872265039', '8444591321', '8560631822'} do
+			local path = 'pistonware/games/'..place..'.lua'
+			local ok, body = pcall(function()
+				if isfile(path) then
+					local text = readfile(path)
+					if type(text) == 'string' and text:find('%S') then return text end
+				end
+				return httpGet(projectRawUrl('games/'..place..'.lua'), true)
+			end)
+			if ok and type(body) == 'string' and body ~= '' and body ~= '404: Not Found' and not body:match('^%d%d%d: ') then
+				pcall(writefile, path, body)
+			end
+		end
+		logger:info('key.devskip', 'Skip Key enabled local bedwars stub (no LuaArmor payload)', {
+			stub = wrote and 'written' or 'write failed'
+		})
+	end
+
 	shared.PistonwareAuthenticated = nil
 
 	do
@@ -3136,6 +3187,7 @@ do
 					say(t('dev_skip_ok'), 'ok')
 					local devKey = 'dev-local-skip'
 					authenticate(devKey)
+					enableDevSkipPayload()
 					return devKey
 				end or nil,
 				links = {
