@@ -774,7 +774,7 @@ shared.PistonwareRewriteUrl = rewriteProjectUrl
 shared.PistonwareRelease = release
 shared.PistonwareTelemetry = telemetry
 shared.PistonwareChannel = release.channel
-	if DEV_SKIP_KEY then
+if DEV_SKIP_KEY then
 	shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
 end
 
