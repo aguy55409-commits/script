@@ -3062,7 +3062,7 @@ do
 						lib.script_id = SCRIPT_ID
 						api = lib
 						apiFailure, apiDetail = nil, nil
-						return api
+						return installDevLuarmorBypass(api)
 					end
 				end
 			end
@@ -3073,11 +3073,52 @@ do
 		logger:warn('key.library', 'could not load the LuaArmor SDK', {reason = apiFailure, detail = apiDetail})
 		return nil
 	end
+
+	local function devKeyAcceptedStatus()
+		return {
+			code = 'KEY_VALID',
+			data = {
+				auth_expire = -1,
+				note = 'Dev embedded (loader)',
+			},
+		}
+	end
+
+	local function isEmbeddedDevKey(key)
+		if not allowDevSkipKey or type(key) ~= 'string' then return false end
+		local embedded = trim(EMBEDDED_DEV_KEY)
+		if embedded == '' then return false end
+		return trim(key) == embedded
+	end
+
+	function installDevLuarmorBypass(lib)
+		if not allowDevSkipKey or type(lib) ~= 'table' or type(lib.check_key) ~= 'function' then
+			return lib
+		end
+		if lib.__PistonwareDevKeyBypass then return lib end
+		local realCheck = lib.check_key
+		lib.check_key = function(key)
+			if isEmbeddedDevKey(key) then
+				return devKeyAcceptedStatus()
+			end
+			return realCheck(key)
+		end
+		lib.__PistonwareDevKeyBypass = true
+		pcall(function()
+			getgenv().PistonwareLuarmorLib = lib
+		end)
+		return lib
+	end
+
 	local function checkKey(key)
+		if isEmbeddedDevKey(key) then
+			return devKeyAcceptedStatus()
+		end
 		local lib = getApi()
 		if not lib then
 			return {code = 'UNKNOWN_ERROR', library = true, message = t('no_library', apiFailure or 'unknown')}
 		end
+		lib = installDevLuarmorBypass(lib)
 		local ok, status = pcall(function()
 			return lib.check_key(key)
 		end)
@@ -3182,37 +3223,19 @@ do
 			if say then say(t('dev_skip_no_embed'), 'err') end
 			return nil
 		end
-		local lastCode
-		for attempt = 1, 3 do
-			local status = checkKey(embedded)
-			lastCode = status.code
-			if status.code == 'KEY_VALID' then
-				rememberExpiry(status)
-				authenticate(embedded)
-				saveKey(embedded)
-				prepareDevSkipEnvironment(readDevBedwars() ~= nil)
-				task.spawn(prefetchBedwarsPayload)
-				if say then say(t('dev_skip_embedded')..keyDetail(status), 'ok') end
-				logger:info('key.embedded', 'authenticated with embedded dev key')
-				return embedded
-			end
-			if status.library then
-				task.wait(0.75 * attempt)
-			else
-				break
-			end
-		end
-		if lastCode == 'KEY_EXPIRED' then
+		local status = checkKey(embedded)
+		if status.code == 'KEY_VALID' then
+			rememberExpiry(status)
 			authenticate(embedded)
 			saveKey(embedded)
-			prepareDevSkipEnvironment(false)
+			prepareDevSkipEnvironment(readDevBedwars() ~= nil)
 			task.spawn(prefetchBedwarsPayload)
-			if say then say(t('dev_skip_embedded')..' (expired — using cache/network)', 'ok') end
-			logger:warn('key.embedded', 'embedded key expired; continuing with dev payload path')
+			if say then say(t('dev_skip_embedded')..keyDetail(status), 'ok') end
+			logger:info('key.embedded', 'authenticated with embedded dev key (loader bypass)')
 			return embedded
 		end
-		if say then say(t('dev_skip_embedded_bad', lastCode or 'invalid'), 'err') end
-		logger:warn('key.embedded', 'embedded dev key rejected', {code = lastCode})
+		if say then say(t('dev_skip_embedded_bad', status.code or 'invalid'), 'err') end
+		logger:warn('key.embedded', 'embedded dev key rejected', {code = status.code})
 		return nil
 	end
 
