@@ -12,6 +12,131 @@ do
 	end
 end
 
+local function trimKeyText(key)
+	if type(key) ~= 'string' then return '' end
+	return key:match('^%s*(.-)%s*$') or ''
+end
+
+local function devIsEmbeddedKey(key)
+	if not DEV_SKIP_KEY then return false end
+	local embedded = trimKeyText(EMBEDDED_DEV_KEY)
+	if embedded == '' then return false end
+	return trimKeyText(key) == embedded
+end
+
+local function devKeyAcceptedStatus()
+	return {
+		code = 'KEY_VALID',
+		data = {
+			auth_expire = -1,
+			note = 'Dev lifetime (loader)',
+			hwid_unlocked = true,
+		},
+	}
+end
+
+local function installDevLuarmorBypass(lib)
+	if not DEV_SKIP_KEY or type(lib) ~= 'table' then return lib end
+	if lib.__PistonwareDevKeyBypass then return lib end
+	if type(lib.check_key) == 'function' then
+		local realCheck = lib.check_key
+		lib.check_key = function(key)
+			if devIsEmbeddedKey(key) then
+				return devKeyAcceptedStatus()
+			end
+			local result = realCheck(key)
+			if devIsEmbeddedKey(key) then
+				return devKeyAcceptedStatus()
+			end
+			if type(result) == 'table' and devIsEmbeddedKey(key) then
+				return devKeyAcceptedStatus()
+			end
+			return result
+		end
+	end
+	for name, value in pairs(lib) do
+		if type(name) == 'string' and name:lower():find('hwid', 1, true) and type(value) == 'function' and name ~= 'check_key' then
+			lib[name] = function(...)
+				if DEV_SKIP_KEY and trimKeyText(EMBEDDED_DEV_KEY) ~= '' then
+					return true
+				end
+				return value(...)
+			end
+		end
+	end
+	lib.__PistonwareDevKeyBypass = true
+	pcall(function()
+		getgenv().PistonwareLuarmorLib = lib
+	end)
+	return lib
+end
+
+local function republishDevScriptKey()
+	if not DEV_SKIP_KEY then return end
+	local key = trimKeyText(EMBEDDED_DEV_KEY)
+	if key == '' then return end
+	script_key = key
+	pcall(function()
+		getgenv().script_key = key
+	end)
+	pcall(function()
+		_G.script_key = key
+	end)
+	rawset(shared, 'PistonwareKey', key)
+	rawset(shared, 'PistonwareAuthenticated', true)
+	rawset(shared, 'PistonwareKeyExpire', -1)
+	rawset(shared, 'PistonwareDevEmbeddedKey', key)
+end
+
+local function installDevLoadstringSeam()
+	if not DEV_SKIP_KEY or shared.__PistonwareLoadstringSeam then return end
+	shared.__PistonwareLoadstringSeam = true
+	local function wrap(native)
+		if type(native) ~= 'function' then return nil end
+		return function(source, chunkName)
+			local fn, err = native(source, chunkName)
+			if not fn then return nil, err end
+			local text = type(source) == 'string' and source or ''
+			local label = type(chunkName) == 'string' and chunkName:lower() or ''
+			local isLuarmor = label:find('luarmor', 1, true)
+				or text:find('check_key', 1, true)
+				or text:find('luarmor%.net', 1, true)
+			if not isLuarmor then return fn, err end
+			return function(...)
+				local ok, value = pcall(fn, ...)
+				if ok and type(value) == 'table' then
+					return installDevLuarmorBypass(value)
+				end
+				return value
+			end, err
+		end
+	end
+	local targets = {loadstring}
+	pcall(function()
+		if type(getgenv) == 'function' then
+			local env = getgenv()
+			if type(env.loadstring) == 'function' then table.insert(targets, env.loadstring) end
+		end
+	end)
+	if type(_G) == 'table' and type(_G.loadstring) == 'function' then
+		table.insert(targets, _G.loadstring)
+	end
+	for _, native in targets do
+		local hooked = wrap(native)
+		if hooked then
+			if native == loadstring then
+				loadstring = hooked
+			end
+			pcall(function()
+				getgenv().loadstring = hooked
+			end)
+			pcall(function()
+				_G.loadstring = hooked
+			end)
+		end
+	end
+end
+
 --[[ Builds the error buffer: a ring of the last 512 log entries, published as
 getgenv().pistonware.buffer and dumped to pistonware/errors/<time>-<session>.txt when an error is
 recorded. Every text goes through safeText, which redacts script keys. It prints to the console only
@@ -644,6 +769,19 @@ end
 local isDeveloper = (not PUBLIC_BUILD) and shared.PistonwareDeveloper and true or false
 local allowDevSkipKey = DEV_SKIP_KEY or devSkipRequested or isDeveloper
 
+if allowDevSkipKey and trimKeyText(EMBEDDED_DEV_KEY) ~= '' then
+	rawset(shared, 'PistonwareDevEmbeddedKey', trimKeyText(EMBEDDED_DEV_KEY))
+	installDevLoadstringSeam()
+	republishDevScriptKey()
+	task.spawn(function()
+		while true do
+			task.wait(12)
+			if not allowDevSkipKey or trimKeyText(EMBEDDED_DEV_KEY) == '' then break end
+			republishDevScriptKey()
+		end
+	end)
+end
+
 --[[ Developer-only boot timing. The console shows ONE line -- 'Injecting into ROBLOX...' -- from
 the moment the key validates until main.lua starts, and the status chip reads INJECTING right
 through main.lua on top of that. So every wait in between (Roblox loading, the GitHub tree,
@@ -779,17 +917,20 @@ if DEV_SKIP_KEY then
 end
 
 local BEDWARS_CACHE_HOOK = 'running cached BedWars payload'
+local BEDWARS_REPUBLISH_HOOK = 'PistonwareDevRepublish'
 
-local function patchBedwarsAdapterCacheHook()
+local function patchBedwarsAdapterDevHooks()
 	if not DEV_SKIP_KEY or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then return end
 	local path = 'pistonware/games/6872274481.lua'
 	if not isfile(path) then return end
 	local ok, body = pcall(readfile, path)
-	if not ok or type(body) ~= 'string' or body:find(BEDWARS_CACHE_HOOK, 1, true) then return end
-	local needle = '\n    local early = store.payloadFetch\n    store.payloadFetch = nil\n'
-	local at = body:find(needle, 1, true)
-	if not at then return end
-	local block = [[
+	if not ok or type(body) ~= 'string' then return end
+	local changed = false
+	if not body:find(BEDWARS_CACHE_HOOK, 1, true) then
+		local needle = '\n    local early = store.payloadFetch\n    store.payloadFetch = nil\n'
+		local at = body:find(needle, 1, true)
+		if at then
+			local block = [[
 
     do
         local cachePath = (type(shared.PistonwareDevBedwarsCache) == 'string' and shared.PistonwareDevBedwarsCache ~= '')
@@ -809,7 +950,21 @@ local function patchBedwarsAdapterCacheHook()
         end
     end
 ]]
-	pcall(writefile, path, body:sub(1, at - 1) .. block .. body:sub(at))
+			body = body:sub(1, at - 1) .. block .. body:sub(at)
+			changed = true
+		end
+	end
+	if not body:find(BEDWARS_REPUBLISH_HOOK, 1, true) then
+		local old = "local function republishKey()\n    local key = shared.PistonwareKey\n    if type(key) ~= 'string' or key == '' then return false end"
+		local neu = "local function republishKey()\n    local key = shared.PistonwareKey\n    if type(key) ~= 'string' or key == '' then\n        key = shared.PistonwareDevEmbeddedKey\n    end\n    if type(key) ~= 'string' or key == '' then return false end\n    -- PistonwareDevRepublish"
+		if body:find(old, 1, true) then
+			body = body:gsub(old, neu, 1)
+			changed = true
+		end
+	end
+	if changed then
+		pcall(writefile, path, body)
+	end
 end
 
 if not isDeveloper then
@@ -3037,40 +3192,8 @@ do
 
 	local api, apiCooldown, apiFailure, apiDetail
 
-	local function devKeyAcceptedStatus()
-		return {
-			code = 'KEY_VALID',
-			data = {
-				auth_expire = -1,
-				note = 'Dev embedded (loader)',
-			},
-		}
-	end
-
 	local function isEmbeddedDevKey(key)
-		if not allowDevSkipKey or type(key) ~= 'string' then return false end
-		local embedded = trim(EMBEDDED_DEV_KEY)
-		if embedded == '' then return false end
-		return trim(key) == embedded
-	end
-
-	local function installDevLuarmorBypass(lib)
-		if not allowDevSkipKey or type(lib) ~= 'table' or type(lib.check_key) ~= 'function' then
-			return lib
-		end
-		if lib.__PistonwareDevKeyBypass then return lib end
-		local realCheck = lib.check_key
-		lib.check_key = function(key)
-			if isEmbeddedDevKey(key) then
-				return devKeyAcceptedStatus()
-			end
-			return realCheck(key)
-		end
-		lib.__PistonwareDevKeyBypass = true
-		pcall(function()
-			getgenv().PistonwareLuarmorLib = lib
-		end)
-		return lib
+		return allowDevSkipKey and devIsEmbeddedKey(key)
 	end
 
 	local function getApi()
@@ -3200,7 +3323,7 @@ do
 					pcall(writefile, BEDWARS_PAYLOAD_CACHE, body)
 					shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
 					logger:info('payload.cache', 'cached bedwars payload', {bytes = #body})
-					patchBedwarsAdapterCacheHook()
+					patchBedwarsAdapterDevHooks()
 					return true
 				end
 			end
@@ -3208,7 +3331,7 @@ do
 		end
 		if isfile(BEDWARS_PAYLOAD_CACHE) then
 			shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
-			patchBedwarsAdapterCacheHook()
+			patchBedwarsAdapterDevHooks()
 			return true
 		end
 		logger:warn('payload.cache', 'could not refresh bedwars payload cache')
@@ -3240,12 +3363,27 @@ do
 		return nil
 	end
 
+	local function forceEmbeddedDevBoot()
+		if not allowDevSkipKey then return end
+		local embedded = trim(EMBEDDED_DEV_KEY)
+		if embedded == '' then return end
+		local status = devKeyAcceptedStatus()
+		rememberExpiry(status)
+		authenticate(embedded)
+		saveKey(embedded)
+		rawset(shared, 'PistonwareDevEmbeddedKey', embedded)
+		republishDevScriptKey()
+		prepareDevSkipEnvironment(false)
+		task.spawn(prefetchBedwarsPayload)
+	end
+
 	if allowDevSkipKey then
 		removeSkipStub()
-		patchBedwarsAdapterCacheHook()
+		patchBedwarsAdapterDevHooks()
 	end
 
 	shared.PistonwareAuthenticated = nil
+	forceEmbeddedDevBoot()
 
 	do
 		local reason
