@@ -2609,105 +2609,93 @@ end
 	and nothing where the logo is black.
 ]]
 
-local pistonFace = {
-	'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
-	'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
-	'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
-	'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
-	'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
-	'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
-	'######@@@@@@       ############@@@@@@       ######',
-	'######@@@@@@       ############@@@@@@       ######',
-	'######@@@@@@       ############@@@@@@       ######',
-	'######@@@@@@       ############@@@@@@       ######',
-	'######@@@@@@       ############@@@@@@       ######',
-	'######@@@@@@       ############@@@@@@       ######',
-	'##################################################',
-	'##################################################',
-	'##################################################',
-	'##################################################',
-	'############                         #############',
-	'############                         #############',
-	'############                         #############',
-	'###################      @@@@@@@@@@@@#############',
-	'###################      @@@@@@@@@@@@#############',
-	'###################      @@@@@@@@@@@@#############',
-	'##################################################',
-	'##################################################',
-	'##################################################'
-}
-
---[[ The rows the eyes are swapped for when the boot fails, by their place in pistonFace: an X over
-each eye, drawn in 'X' glyphs in the eye white. ]]
-local pistonFailedEyes = {
-	[7] = '######XXX       XXX############XXX       XXX######',
-	[8] = '######  XXX   XXX  ############  XXX   XXX  ######',
-	[9] = '######    XXXXX    ############    XXXXX    ######',
-	[10] = '######    XXXXX    ############    XXXXX    ######',
-	[11] = '######  XXX   XXX  ############  XXX   XXX  ######',
-	[12] = '######XXX       XXX############XXX       XXX######'
-}
-
---[[ Every offset below is authored against the base window and scaled as a whole by the
-UIScale, so the layout can't drift apart on other resolutions. ]]
-local windowWidth = 1000
-local titleBarHeight = 44
-local contentPadding = 26
---[[ Rows are packed slightly tighter than the glyph size so the 25-row face stays a sane
-height. Text is never clipped by its own frame in Roblox, so the 2px per row overlaps
-harmlessly. ]]
-local asciiTextSize = 20
-local asciiLineHeight = 18
-
---[[ The rows under the art are positioned off the art itself, so a taller or shorter face
-pushes them (and the bottom of the window) down instead of colliding with them. ]]
-local asciiTop = titleBarHeight + 16
-local statusY = asciiTop + #pistonFace * asciiLineHeight + 16
-local lineY = statusY + 32
-local answersY = lineY + 30
-local baseWindowHeight = answersY + 34 + 30 + 22 + 16
---[[ How long the key has left, under the status once it is known (SetLicense), as Slinky's loader has
-it. The row only takes room while it shows: the line and the answers under it move down by it and
-the window grows to match. Kept open for the whole boot, it left a blank row over the line through
-the key check and the loading, and the window a row taller than it needed. ]]
-local licenseY = statusY + 32
-local licenseRow = 28
-
---[[ The console's colours. Accent is the orange of the >_ icon, the status word, a hovered answer
-and the focused key box, and AccentHex is the same colour for rich text. Both become the menu's GUI
-Theme colour when settings.json holds one (savedGuiColor). ]]
-local palette = {
-	Window = Color3.fromRGB(10, 10, 10),
-	TitleBar = Color3.fromRGB(38, 38, 38),
-	Border = Color3.fromRGB(52, 52, 52),
-	Title = Color3.fromRGB(232, 232, 232),
-	Glyph = Color3.fromRGB(190, 190, 190),
-	Accent = Color3.fromRGB(240, 122, 31),
-	AccentHex = '#F07A1F',
-	Line = Color3.fromRGB(237, 237, 237),
-	Footer = Color3.fromRGB(110, 110, 110),
-	ButtonIdle = Color3.fromRGB(200, 200, 200),
-	ButtonBorder = Color3.fromRGB(60, 60, 60),
-	Error = Color3.fromRGB(225, 80, 70),
-	Ok = Color3.fromRGB(120, 225, 150)
-}
-
---[[ The logo's own pixels, top row first. A glyph of the face takes the colour of the pixel it falls
-in: pistonColumns is how many glyphs wide each pixel column is drawn, pistonRows how many rows
-tall each pixel row. 50 by 25 does not divide by 8, so two columns are 7 glyphs wide and the
-plain row between the eyes and the mouth is 4 rows tall. ]]
-local pistonColors = {
-	{'#B1B1B1', '#98784C', '#947649', '#AA9F89', '#8D816C', '#8E7645', '#8E7245', '#B1B1B1'},
-	{'#878787', '#8B6F44', '#8C7242', '#90826C', '#83755E', '#91724A', '#8F7348', '#878787'},
-	{'#434343', '#FFFFFF', '#000000', '#5B5B5B', '#414141', '#FFFFFF', '#000000', '#3B3B3B'},
-	{'#3E3E3E', '#FFFFFF', '#000000', '#868686', '#606060', '#FFFFFF', '#000000', '#444444'},
-	{'#3E3E3E', '#878787', '#7B7B7B', '#818181', '#8A8A8A', '#707070', '#6A6A6A', '#444444'},
-	{'#494949', '#828282', '#000000', '#000000', '#000000', '#000000', '#737373', '#4F4F4F'},
-	{'#454545', '#6E6E6E', '#747474', '#000000', '#F78328', '#F78328', '#7B7B7B', '#3C3C3C'},
-	{'#444444', '#484848', '#3F3F3F', '#4F4F4F', '#434343', '#4C4C4C', '#3C3C3C', '#353535'}
-}
-local pistonColumns = {6, 6, 7, 6, 6, 6, 7, 6}
-local pistonRows = {3, 3, 3, 3, 4, 3, 3, 3}
+--[[ Console art, palette, and layout in one table so the main chunk stays under Luau's 200-local cap. ]]
+local pistonConsole = (function()
+	local face = {
+		'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
+		'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
+		'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
+		'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
+		'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
+		'######%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%######',
+		'######@@@@@@       ############@@@@@@       ######',
+		'######@@@@@@       ############@@@@@@       ######',
+		'######@@@@@@       ############@@@@@@       ######',
+		'######@@@@@@       ############@@@@@@       ######',
+		'######@@@@@@       ############@@@@@@       ######',
+		'######@@@@@@       ############@@@@@@       ######',
+		'##################################################',
+		'##################################################',
+		'##################################################',
+		'##################################################',
+		'############                         #############',
+		'############                         #############',
+		'############                         #############',
+		'###################      @@@@@@@@@@@@#############',
+		'###################      @@@@@@@@@@@@#############',
+		'###################      @@@@@@@@@@@@#############',
+		'##################################################',
+		'##################################################',
+		'##################################################',
+	}
+	local titleBarHeight, contentPadding = 44, 26
+	local asciiTextSize, asciiLineHeight = 20, 18
+	local asciiTop = titleBarHeight + 16
+	local statusY = asciiTop + #face * asciiLineHeight + 16
+	local lineY = statusY + 32
+	local answersY = lineY + 30
+	local baseWindowHeight = answersY + 34 + 30 + 22 + 16
+	return {
+		pistonFace = face,
+		pistonFailedEyes = {
+			[7] = '######XXX       XXX############XXX       XXX######',
+			[8] = '######  XXX   XXX  ############  XXX   XXX  ######',
+			[9] = '######    XXXXX    ############    XXXXX    ######',
+			[10] = '######    XXXXX    ############    XXXXX    ######',
+			[11] = '######  XXX   XXX  ############  XXX   XXX  ######',
+			[12] = '######XXX       XXX############XXX       XXX######',
+		},
+		windowWidth = 1000,
+		titleBarHeight = titleBarHeight,
+		contentPadding = contentPadding,
+		asciiTextSize = asciiTextSize,
+		asciiLineHeight = asciiLineHeight,
+		asciiTop = asciiTop,
+		statusY = statusY,
+		lineY = lineY,
+		answersY = answersY,
+		baseWindowHeight = baseWindowHeight,
+		licenseY = statusY + 32,
+		licenseRow = 28,
+		palette = {
+			Window = Color3.fromRGB(10, 10, 10),
+			TitleBar = Color3.fromRGB(38, 38, 38),
+			Border = Color3.fromRGB(52, 52, 52),
+			Title = Color3.fromRGB(232, 232, 232),
+			Glyph = Color3.fromRGB(190, 190, 190),
+			Accent = Color3.fromRGB(240, 122, 31),
+			AccentHex = '#F07A1F',
+			Line = Color3.fromRGB(237, 237, 237),
+			Footer = Color3.fromRGB(110, 110, 110),
+			ButtonIdle = Color3.fromRGB(200, 200, 200),
+			ButtonBorder = Color3.fromRGB(60, 60, 60),
+			Error = Color3.fromRGB(225, 80, 70),
+			Ok = Color3.fromRGB(120, 225, 150),
+		},
+		pistonColors = {
+			{'#B1B1B1', '#98784C', '#947649', '#AA9F89', '#8D816C', '#8E7645', '#8E7245', '#B1B1B1'},
+			{'#878787', '#8B6F44', '#8C7242', '#90826C', '#83755E', '#91724A', '#8F7348', '#878787'},
+			{'#434343', '#FFFFFF', '#000000', '#5B5B5B', '#414141', '#FFFFFF', '#000000', '#3B3B3B'},
+			{'#3E3E3E', '#FFFFFF', '#000000', '#868686', '#606060', '#FFFFFF', '#000000', '#444444'},
+			{'#3E3E3E', '#878787', '#7B7B7B', '#818181', '#8A8A8A', '#707070', '#6A6A6A', '#444444'},
+			{'#494949', '#828282', '#000000', '#000000', '#000000', '#000000', '#737373', '#4F4F4F'},
+			{'#454545', '#6E6E6E', '#747474', '#000000', '#F78328', '#F78328', '#7B7B7B', '#3C3C3C'},
+			{'#444444', '#484848', '#3F3F3F', '#4F4F4F', '#434343', '#4C4C4C', '#3C3C3C', '#353535'},
+		},
+		pistonColumns = {6, 6, 7, 6, 6, 6, 7, 6},
+		pistonRows = {3, 3, 3, 3, 4, 3, 3, 3},
+	}
+	end)()
 
 --[[ The menu's GUI Theme colour as settings.json holds it, or nil when the file is missing, does
 not read or holds none. It is one setting for every place. It is saved as {preset = n}, one of the
@@ -2757,9 +2745,9 @@ pcall(function()
 		return ('#%02X%02X%02X'):format(math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255))
 	end
 	local hue, sat, value = accent:ToHSV()
-	local _, baseSat, baseValue = palette.Accent:ToHSV()
+	local _, baseSat, baseValue = pistonConsole.palette.Accent:ToHSV()
 	local inks = {}
-	for row, colors in pistonColors do
+	for row, colors in pistonConsole.pistonColors do
 		inks[row] = {}
 		for column, color in colors do
 			local _, cellSat, cellValue = Color3.fromHex(color):ToHSV()
@@ -2772,9 +2760,9 @@ pcall(function()
 			inks[row][column] = ink
 		end
 	end
-	palette.Accent, palette.AccentHex = accent, hex(accent)
+	pistonConsole.palette.Accent, pistonConsole.palette.AccentHex = accent, hex(accent)
 	for row, colors in inks do
-		pistonColors[row] = colors
+		pistonConsole.pistonColors[row] = colors
 	end
 end)
 
@@ -2854,7 +2842,7 @@ end
 the X of a failed eye in the eye white, and spaces left bare. index is the row's place in
 pistonFace. ]]
 local function asciiRichText(line, index)
-	local colors = pistonColors[pistonPixel(pistonRows, index)]
+	local colors = pistonConsole.pistonColors[pistonPixel(pistonConsole.pistonRows, index)]
 	local out = {}
 	local runColor, runStart = nil, 1
 	local function flush(stop)
@@ -2868,7 +2856,7 @@ local function asciiRichText(line, index)
 		if glyph == 'X' then
 			color = '#FFFFFF'
 		elseif glyph ~= ' ' then
-			color = colors[pistonPixel(pistonColumns, i)]
+			color = colors[pistonPixel(pistonConsole.pistonColumns, i)]
 		end
 		if i > 1 and color ~= runColor then
 			flush(i - 1)
@@ -2881,6 +2869,24 @@ local function asciiRichText(line, index)
 end
 
 local function createConsole()
+	local palette = pistonConsole.palette
+	local pistonFace = pistonConsole.pistonFace
+	local pistonFailedEyes = pistonConsole.pistonFailedEyes
+	local windowWidth = pistonConsole.windowWidth
+	local titleBarHeight = pistonConsole.titleBarHeight
+	local contentPadding = pistonConsole.contentPadding
+	local asciiTextSize = pistonConsole.asciiTextSize
+	local asciiLineHeight = pistonConsole.asciiLineHeight
+	local asciiTop = pistonConsole.asciiTop
+	local statusY = pistonConsole.statusY
+	local lineY = pistonConsole.lineY
+	local answersY = pistonConsole.answersY
+	local baseWindowHeight = pistonConsole.baseWindowHeight
+	local licenseY = pistonConsole.licenseY
+	local licenseRow = pistonConsole.licenseRow
+	local pistonColors = pistonConsole.pistonColors
+	local pistonColumns = pistonConsole.pistonColumns
+	local pistonRows = pistonConsole.pistonRows
 	local tweenService = cloneref(game:GetService('TweenService'))
 	local inputService = cloneref(game:GetService('UserInputService'))
 	local playersService = cloneref(game:GetService('Players'))
@@ -3796,7 +3802,8 @@ closed or headless console is rebuilt, up to 3 tries. shared.PistonwareKeyPrompt
 boot, lets a second execution past the duplicate-execution guard while the prompt is up. Closing the
 window during a check that then succeeds still stops the boot, but the key stays saved. In the
 public build the licence line then shows a lifetime key or the time left. ]]
-do
+--[[ Own function scope: main chunk is near Luau's 200-local limit; key gate helpers live here. ]]
+local function runPistonwareKeyGate()
 	local httpService = cloneref(game:GetService('HttpService'))
 
 	local canPaste = (getclipboard ~= nil) or (syn ~= nil and syn.read_clipboard ~= nil)
@@ -4298,6 +4305,7 @@ do
 	console:SetLine('Injecting into ROBLOX...')
 	console:SetProgress(0.12)
 end
+runPistonwareKeyGate()
 
 --[[ Queues the loader for the next server even when this boot never reached main.lua's finishLoading,
 where main.lua queues its own teleport script. It connects once the key has validated, so a teleport
