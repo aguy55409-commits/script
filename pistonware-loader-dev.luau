@@ -5179,6 +5179,7 @@ pcall(function()
 end)
 declinedDownload = declinedDownload or syncOptedOut
 
+local function runProfileConfigPhases()
 --[[ Step 2: offer the shipped configs. ]]
 local wantsDownload = true
 --[[ First run: asks whether to download the shipped configs. Cancelling is checked before the answer, so
@@ -5192,7 +5193,7 @@ if firstRunProfiles and not declinedDownload then
 			{text = 'No', key = 'no', tooltip = 'Starts on default settings and stops asking on future runs'}
 		}, 60, true)
 	end)
-	if console:IsAborted() then deleteInstall() return end
+	if console:IsAborted() then deleteInstall() return true end
 	wantsDownload = ok and res == true
 	if ok and res == 'no' then
 		declinedDownload = true
@@ -5233,7 +5234,7 @@ if firstRunProfiles and not declinedDownload and wantsDownload then
 	end
 end
 --[[ Repeat the cleanup here: downloads already in flight when cancel fired can land after its wipe. ]]
-if console:IsAborted() then deleteInstall() return end
+if console:IsAborted() then deleteInstall() return true end
 
 --[[ Step 2b, existing installs: when profiles/ changed on GitHub since the last download or sync, offers
 to replace the shipped configs with the latest ones. Only files the repository ships are fetched;
@@ -5270,7 +5271,7 @@ if not firstRunProfiles and not declinedDownload and not isReload and not syncOp
 				{text = 'No', key = 'no', tooltip = 'Keeps the configs you have and does not ask again'}
 			}, 60, false, {text = 'Do not ask me again', key = 'optout', tooltip = 'Keeps the configs you have and never asks again'})
 		end)
-		if console:IsAborted() then deleteInstall() return end
+		if console:IsAborted() then deleteInstall() return true end
 		if ok and (wantsSync == 'optout' or wantsSync == 'no') then
 			pcall(writefile, 'pistonware/optout.txt', 'true')
 			syncOptedOut = true
@@ -5317,7 +5318,7 @@ if not firstRunProfiles and not declinedDownload and not isReload and not syncOp
 				end
 			end
 			end)
-			if console:IsAborted() then deleteInstall() return end
+			if console:IsAborted() then deleteInstall() return true end
 
 			if lastProfile then
 				shared.SlinkyCustomProfile = lastProfile
@@ -5339,11 +5340,15 @@ if downloadedConfigs then
 			{text = 'Legit', key = 'legit', tooltip = 'Makes Legit your default config: toned down to look normal'}
 		}, 120, nil)
 	end)
-	if console:IsAborted() then deleteInstall() return end
+	if console:IsAborted() then deleteInstall() return true end
 	if ok and type(choice) == 'string' then
 		shared.SlinkyCustomProfile = choice
 	end
 end
+return false
+end
+
+if runProfileConfigPhases() then return end
 
 phase('config prompt')
 console:SetProgress(0.8)
