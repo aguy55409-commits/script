@@ -5180,90 +5180,130 @@ end)
 declinedDownload = declinedDownload or syncOptedOut
 
 local function runProfileConfigPhases()
---[[ Step 2: offer the shipped configs. ]]
-local wantsDownload = true
---[[ First run: asks whether to download the shipped configs. Cancelling is checked before the answer, so
-it never counts as No. A timeout falls back to Yes; only an explicit No is recorded, in both
-profiles/profilecheck.txt and optout.txt, so losing one file cannot bring the prompt back. ]]
-if firstRunProfiles and not declinedDownload then
-	console:SetProgress(0.47)
-	local ok, res = pcall(function()
-		return console:Ask('Would you like to download the latest config?', {
-			{text = 'Yes', key = true, tooltip = 'Downloads the Blatant and Legit configs from GitHub'},
-			{text = 'No', key = 'no', tooltip = 'Starts on default settings and stops asking on future runs'}
-		}, 60, true)
-	end)
-	if console:IsAborted() then deleteInstall() return true end
-	wantsDownload = ok and res == true
-	if ok and res == 'no' then
-		declinedDownload = true
-		pcall(writefile, 'pistonware/profiles/profilecheck.txt', 'false')
-		pcall(writefile, 'pistonware/optout.txt', 'true')
-		syncOptedOut = true
+	local function offerFirstRunDownload()
+		local wantsDownload = true
+		if firstRunProfiles and not declinedDownload then
+			console:SetProgress(0.47)
+			local ok, res = pcall(function()
+				return console:Ask('Would you like to download the latest config?', {
+					{text = 'Yes', key = true, tooltip = 'Downloads the Blatant and Legit configs from GitHub'},
+					{text = 'No', key = 'no', tooltip = 'Starts on default settings and stops asking on future runs'}
+				}, 60, true)
+			end)
+			if console:IsAborted() then deleteInstall() return true, wantsDownload end
+			wantsDownload = ok and res == true
+			if ok and res == 'no' then
+				declinedDownload = true
+				pcall(writefile, 'pistonware/profiles/profilecheck.txt', 'false')
+				pcall(writefile, 'pistonware/optout.txt', 'true')
+				syncOptedOut = true
+			end
+		end
+		return false, wantsDownload
 	end
-end
-console:SetProgress(0.53)
 
-local downloadedConfigs = false
---[[ Downloads the shipped configs on a first run and records the fingerprint of profiles/ in
-profiles/profilecommit.txt, so later sessions can tell whether profiles/ changed on GitHub since. ]]
-if firstRunProfiles and not declinedDownload and wantsDownload then
-	console:SetLine('Downloading configs...')
-		local synced = false
-		pcall(function()
-			local body = fetchProfilesListing()
-			if body then
-				synced = downloadProfilesListing(body, nil, function(completed, total)
-					console:SetLine('Downloading configs ('..completed..'/'..total..')...')
-					console:SetProgress(0.53 + 0.2 * (completed / math.max(total, 1)))
-			end)
-		end
-	end)
-		if synced then
+	local function downloadFirstRunConfigs(wantsDownload)
+		local downloadedConfigs = false
+		if firstRunProfiles and not declinedDownload and wantsDownload then
+			console:SetLine('Downloading configs...')
+			local synced = false
 			pcall(function()
-				downloadedConfigs = countProfiles() > 0
+				local body = fetchProfilesListing()
+				if body then
+					synced = downloadProfilesListing(body, nil, function(completed, total)
+						console:SetLine('Downloading configs ('..completed..'/'..total..')...')
+						console:SetProgress(0.53 + 0.2 * (completed / math.max(total, 1)))
+					end)
+				end
 			end)
+			if synced then
+				pcall(function()
+					downloadedConfigs = countProfiles() > 0
+				end)
+			end
+			if downloadedConfigs then
+				pcall(function()
+					local commit = profilesFingerprint()
+					if commit then
+						writefile('pistonware/profiles/profilecommit.txt', commit)
+					end
+				end)
+			end
 		end
-	if downloadedConfigs then
+		if console:IsAborted() then deleteInstall() return true, downloadedConfigs end
+		return false, downloadedConfigs
+	end
+
+	local function readEquippedProfile()
+		local lastProfile
 		pcall(function()
-			local commit = profilesFingerprint()
-			if commit then
-				writefile('pistonware/profiles/profilecommit.txt', commit)
+			local live = shared.slinky and shared.slinky.profile
+			if type(live) == 'string' and live ~= '' then
+				lastProfile = live
+				return
+			end
+
+			local guipath, key = 'pistonware/profiles/settings.json', 'profile'
+			if not isfile(guipath) then
+				guipath, key = 'pistonware/profiles/'..game.GameId..'.gui.txt', 'Profile'
+			end
+			if not isfile(guipath) then return end
+			local guidata = cloneref(game:GetService('HttpService')):JSONDecode(readfile(guipath))
+			if type(guidata) == 'table' and type(guidata[key]) == 'string' and guidata[key] ~= '' then
+				lastProfile = guidata[key]
 			end
 		end)
-	end
-end
---[[ Repeat the cleanup here: downloads already in flight when cancel fired can land after its wipe. ]]
-if console:IsAborted() then deleteInstall() return true end
-
---[[ Step 2b, existing installs: when profiles/ changed on GitHub since the last download or sync, offers
-to replace the shipped configs with the latest ones. Only files the repository ships are fetched;
-profiles the user made stay. Skipped on reinjects and teleports, and when optout.txt exists (delete
-it, and a profilecheck.txt that says 'false', to be asked again), which is checked before the
-fingerprint request. A stored value that is a 40-character git sha can never equal a 'p1-'
-fingerprint, so it is replaced silently rather than read as a change. No and 'Do not ask me again'
-are both saved to optout.txt; a timeout leaves the stored commit stale, so the prompt returns next
-session.
-
-The equipped profile is read before anything is overwritten, from the live shared.slinky first, else
-settings.json (or the older <GameId>.gui.txt), and handed back through shared.SlinkyCustomProfile,
-because mergeGuiState writes the repository's copy verbatim on a decode failure. A previous instance
-is unloaded before the files are written, since its unload saves its in-memory config over them. The
-listing and the file contents are both fetched at the tree's sha, so a sync right after a push
-cannot take a stale CDN copy. ]]
-if not firstRunProfiles and not declinedDownload and not isReload and not syncOptedOut then
-	local latestCommit, cachedCommit
-	pcall(function()
-		latestCommit = profilesFingerprint()
-		cachedCommit = isfile('pistonware/profiles/profilecommit.txt') and readfile('pistonware/profiles/profilecommit.txt'):gsub('%s', '') or nil
-	end)
-
-	if latestCommit and cachedCommit and #cachedCommit == 40 and cachedCommit:match('^%x+$') then
-		pcall(writefile, 'pistonware/profiles/profilecommit.txt', latestCommit)
-		cachedCommit = latestCommit
+		return lastProfile
 	end
 
-	if latestCommit and latestCommit ~= cachedCommit then
+	local function applyConfigSync(latestCommit)
+		console:SetLine('Syncing configs...')
+		local lastProfile = readEquippedProfile()
+		pcall(function()
+			if shared.slinky then
+				pcall(function() shared.slinky:unload() end)
+				shared.slinky = nil
+			end
+			local body = fetchProfilesListing()
+			local treeSha = repoTree and repoTree.sha
+			if body and treeSha then
+				local synced = downloadProfilesListing(body, treeSha, function(completed, total)
+					console:SetLine('Syncing configs ('..completed..'/'..total..')...')
+					console:SetProgress(0.6 + 0.13 * (completed / math.max(total, 1)))
+				end)
+				if synced then
+					writefile('pistonware/profiles/profilecommit.txt', latestCommit)
+				else
+					logger:warn('profiles.sync', 'profile sync did not complete; retrying on the next run')
+				end
+			end
+		end)
+		if console:IsAborted() then deleteInstall() return true end
+		if lastProfile then
+			shared.SlinkyCustomProfile = lastProfile
+		end
+		return false
+	end
+
+	local function syncExistingInstall()
+		if firstRunProfiles or declinedDownload or isReload or syncOptedOut then
+			return false
+		end
+		local latestCommit, cachedCommit
+		pcall(function()
+			latestCommit = profilesFingerprint()
+			cachedCommit = isfile('pistonware/profiles/profilecommit.txt') and readfile('pistonware/profiles/profilecommit.txt'):gsub('%s', '') or nil
+		end)
+
+		if latestCommit and cachedCommit and #cachedCommit == 40 and cachedCommit:match('^%x+$') then
+			pcall(writefile, 'pistonware/profiles/profilecommit.txt', latestCommit)
+			cachedCommit = latestCommit
+		end
+
+		if not (latestCommit and latestCommit ~= cachedCommit) then
+			return false
+		end
+
 		console:SetProgress(0.6)
 		local ok, wantsSync = pcall(function()
 			return console:Ask('Would you like to sync to the latest config?', {
@@ -5278,74 +5318,39 @@ if not firstRunProfiles and not declinedDownload and not isReload and not syncOp
 			declinedDownload = true
 		end
 		if ok and wantsSync == true then
-			console:SetLine('Syncing configs...')
-
-			local lastProfile
-			pcall(function()
-				local live = shared.slinky and shared.slinky.profile
-				if type(live) == 'string' and live ~= '' then
-					lastProfile = live
-					return
-				end
-
-				local guipath, key = 'pistonware/profiles/settings.json', 'profile'
-				if not isfile(guipath) then
-					guipath, key = 'pistonware/profiles/'..game.GameId..'.gui.txt', 'Profile'
-				end
-				if not isfile(guipath) then return end
-				local guidata = cloneref(game:GetService('HttpService')):JSONDecode(readfile(guipath))
-				if type(guidata) == 'table' and type(guidata[key]) == 'string' and guidata[key] ~= '' then
-					lastProfile = guidata[key]
-				end
-			end)
-
-			pcall(function()
-				if shared.slinky then
-					pcall(function() shared.slinky:unload() end)
-					shared.slinky = nil
-				end
-				local body = fetchProfilesListing()
-				local treeSha = repoTree and repoTree.sha
-			if body and treeSha then
-				local synced = downloadProfilesListing(body, treeSha, function(completed, total)
-					console:SetLine('Syncing configs ('..completed..'/'..total..')...')
-					console:SetProgress(0.6 + 0.13 * (completed / math.max(total, 1)))
-				end)
-				if synced then
-					writefile('pistonware/profiles/profilecommit.txt', latestCommit)
-				else
-					logger:warn('profiles.sync', 'profile sync did not complete; retrying on the next run')
-				end
-			end
-			end)
-			if console:IsAborted() then deleteInstall() return true end
-
-			if lastProfile then
-				shared.SlinkyCustomProfile = lastProfile
-			end
+			return applyConfigSync(latestCommit)
 		end
+		return false
 	end
-end
-phase('config download/sync')
-console:SetProgress(0.73)
 
---[[ Step 3: after the shipped configs download, asks which one loads by default and hands it to
-main.lua's finishLoading through shared.SlinkyCustomProfile; the keys are the profile file names
-without .json. No fallback: on a timeout or a headless console nothing is set, and the profile saved
-in settings.json decides. ]]
-if downloadedConfigs then
-	local ok, choice = pcall(function()
-		return console:Ask('Which config would you like to load by default?', {
-			{text = 'Blatant', key = 'blatant', tooltip = 'Makes Blatant your default config: everything on, obvious'},
-			{text = 'Legit', key = 'legit', tooltip = 'Makes Legit your default config: toned down to look normal'}
-		}, 120, nil)
-	end)
-	if console:IsAborted() then deleteInstall() return true end
-	if ok and type(choice) == 'string' then
-		shared.SlinkyCustomProfile = choice
+	local function chooseDefaultConfig(downloadedConfigs)
+		if not downloadedConfigs then
+			return false
+		end
+		local ok, choice = pcall(function()
+			return console:Ask('Which config would you like to load by default?', {
+				{text = 'Blatant', key = 'blatant', tooltip = 'Makes Blatant your default config: everything on, obvious'},
+				{text = 'Legit', key = 'legit', tooltip = 'Makes Legit your default config: toned down to look normal'}
+			}, 120, nil)
+		end)
+		if console:IsAborted() then deleteInstall() return true end
+		if ok and type(choice) == 'string' then
+			shared.SlinkyCustomProfile = choice
+		end
+		return false
 	end
-end
-return false
+
+	local abort, wantsDownload = offerFirstRunDownload()
+	if abort then return true end
+	console:SetProgress(0.53)
+	local downloadedConfigs
+	abort, downloadedConfigs = downloadFirstRunConfigs(wantsDownload)
+	if abort then return true end
+	if syncExistingInstall() then return true end
+	phase('config download/sync')
+	console:SetProgress(0.73)
+	if chooseDefaultConfig(downloadedConfigs) then return true end
+	return false
 end
 
 if runProfileConfigPhases() then return end
