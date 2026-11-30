@@ -169,8 +169,19 @@ local function publishScriptKeyEverywhere(key)
 		if type(getsenv) == 'function' and game and game.Players then
 			local lp = game.Players.LocalPlayer
 			if lp then
-				local env = getsenv(lp:WaitForChild('PlayerScripts', 1) or lp)
-				if type(env) == 'table' then env.script_key = key end
+				local scripts = lp:FindFirstChild('PlayerScripts')
+				if not scripts then
+					task.spawn(function()
+						local child = lp:WaitForChild('PlayerScripts', 2)
+						if type(getsenv) == 'function' and type(child) == 'Instance' then
+							local env = getsenv(child)
+							if type(env) == 'table' then env.script_key = key end
+						end
+					end)
+				else
+					local env = getsenv(scripts)
+					if type(env) == 'table' then env.script_key = key end
+				end
 			end
 		end
 	end)
@@ -319,8 +330,10 @@ local function publishExecutorLoadstring(hooked)
 	end)
 end
 
+local installDevLoadstringSeamBusy = false
 local function installDevLoadstringSeam()
-	if not DEV_SKIP_KEY or shared.__PistonwareLoadstringSeam then return end
+	if not DEV_SKIP_KEY or shared.__PistonwareLoadstringSeam or installDevLoadstringSeamBusy then return end
+	installDevLoadstringSeamBusy = true
 	shared.__PistonwareLoadstringSeam = true
 	local function wrap(native)
 		if type(native) ~= 'function' then return nil end
@@ -365,6 +378,7 @@ local function installDevLoadstringSeam()
 	if type(hooked) == 'function' then
 		publishExecutorLoadstring(hooked)
 	end
+	installDevLoadstringSeamBusy = false
 end
 
 local function luarmorHttpValidJson()
@@ -487,11 +501,14 @@ if DEV_SKIP_KEY and DEV_FORCE_BEDWARS_NO_LUARMOR then
 	rawset(shared, 'PistonwareForceBedwarsNoLuarmor', true)
 	rawset(shared, 'PistonwarePreferGitlabBedwars', true)
 	publishScriptKeyEverywhere(devForceScriptKey())
-	installDevLoadstringSeam()
-	installDevHttpBypass()
-	installDevGetenvKeyHook()
-	installDevExecutorRequestHooks()
-	task.defer(republishDevScriptKey)
+	task.defer(function()
+		task.wait(0)
+		installDevLoadstringSeam()
+		installDevHttpBypass()
+		installDevGetenvKeyHook()
+		installDevExecutorRequestHooks()
+		republishDevScriptKey()
+	end)
 end
 
 --[[ Builds the error buffer: a ring of the last 512 log entries, published as
@@ -1791,16 +1808,30 @@ local function ensureBedwarsDevHooksPatched(opts)
 	return bedwarsHooksPatchedThisBoot
 end
 
-local function waitForBedwarsDevHooksPatched(seconds)
-	seconds = tonumber(seconds) or 20
+local function waitForBedwarsDevHooksPatched(seconds, console)
+	seconds = math.min(tonumber(seconds) or 12, 15)
 	if bedwarsHooksPatchedThisBoot or not allowDevSkipKey then return true end
 	local deadline = os.clock() + seconds
+	local tick = 0
 	while not bedwarsHooksPatchedThisBoot and os.clock() < deadline do
+		tick += 1
+		if console and tick % 2 == 0 then
+			pcall(function()
+				console:SetLine('Preparing BedWars hooks...')
+				local frac = math.clamp(1 - (deadline - os.clock()) / seconds, 0, 1)
+				console:SetProgress(0.46 + 0.06 * frac)
+			end)
+		end
 		task.wait(0.05)
 	end
 	if not bedwarsHooksPatchedThisBoot then
-		runBedwarsDevHooksPatch(true)
+		ensureBedwarsDevHooksPatched({ async = true, force = true })
+		local grace = os.clock() + math.min(seconds, 6)
+		while not bedwarsHooksPatchedThisBoot and os.clock() < grace do
+			task.wait(0.05)
+		end
 	end
+	task.wait(0)
 	return bedwarsHooksPatchedThisBoot
 end
 
@@ -2129,6 +2160,32 @@ local function joinBatch(isDone, seconds)
 	return isDone()
 end
 
+--[[ Like joinBatch, but keeps the loader console alive while the main thread waits on sync work
+elsewhere (HttpGet and huge file I/O can starve the piston reveal thread on some executors). ]]
+local function joinBatchWithConsole(isDone, seconds, console, line, progressFrom, progressTo)
+	local budget = seconds or 90
+	local deadline = os.clock() + budget
+	local span = (tonumber(progressTo) or 0) - (tonumber(progressFrom) or 0)
+	local tick = 0
+	while not isDone() and os.clock() < deadline do
+		tick += 1
+		if console and tick % 2 == 0 then
+			pcall(function()
+				if type(line) == 'string' and line ~= '' and type(console.SetLine) == 'function' then
+					console:SetLine(line)
+				end
+				if span ~= 0 and type(console.SetProgress) == 'function' then
+					local frac = math.clamp(1 - (deadline - os.clock()) / budget, 0, 1)
+					console:SetProgress((progressFrom or 0) + span * frac)
+				end
+			end)
+		end
+		task.wait(0.05)
+	end
+	task.wait(0)
+	return isDone()
+end
+
 --[[
 	Resolve the branch through the small GitHub branch endpoint first. The recursive tree is an
 	optional cache/update index, not the release-verification gate: GitHub can serve valid branch
@@ -2317,7 +2374,9 @@ local function fetchBranchCommit()
 		end
 		table.insert(reasons, 'API: '..(apiErr or 'no commit in the branch metadata'))
 		for _, source in {{'git refs', commitFromGitRefs}, {'commit feed', commitFromFeed}} do
+			task.wait(0)
 			local sha, sourceErr = source[2]()
+			task.wait(0)
 			if validCommit(sha) then
 				branchCommit = sha
 				return
@@ -4057,8 +4116,23 @@ local function runPistonwareKeyGate()
 	local function getApi()
 		if api then return installDevLuarmorBypass(api) end
 		if apiCooldown and os.clock() < apiCooldown then return nil end
+		if devForceBypassActive() then
+			task.wait(0)
+			local chunk, compileError = loadstring(FAKE_LUARMOR_LIBRARY, 'luarmor')
+			if chunk then
+				local ranOk, lib = pcall(chunk)
+				if ranOk and type(lib) == 'table' and type(lib.check_key) == 'function' then
+					lib.script_id = SCRIPT_ID
+					api = lib
+					return installDevLuarmorBypass(api)
+				end
+			end
+			apiFailure, apiDetail = 'dev bypass', shortError(compileError)
+			return nil
+		end
 
 		for attempt = 1, 3 do
+			task.wait(0)
 			local ok, body = pcall(function()
 				return httpGet('https://sdkapi-public.luarmor.net/library.lua', true)
 			end)
@@ -4135,6 +4209,7 @@ local function runPistonwareKeyGate()
 			rawset(shared, 'PistonwareDeveloper', true)
 			logger:info('key.devskip', 'using local pistonware/games/bedwars.lua')
 			for _, place in {'6872274481', '6872265039', '8444591321', '8560631822'} do
+				task.wait(0)
 				local path = 'pistonware/games/'..place..'.lua'
 				local ok, body = pcall(function()
 					if isfile(path) then
@@ -4161,6 +4236,7 @@ local function runPistonwareKeyGate()
 		if not hasFiles then return false end
 		purgeBadBedwarsArtifacts({ aggressiveCache = devForceBypassActive(), log = logger })
 		for attempt = 1, 4 do
+			task.wait(0)
 			local ok, body = pcall(httpGet, protectedRawUrl(), true)
 			if ok and type(body) == 'string' and not bedwarsPayloadReject(body) then
 				local rawBody = body
@@ -4236,11 +4312,16 @@ local function runPistonwareKeyGate()
 		local devKey = devForceScriptKey()
 		publishScriptKeyEverywhere(devKey)
 		rawset(shared, 'PistonwareDeveloper', nil)
-		prepareDevSkipEnvironment(false)
-		installDevLoadstringSeam()
-		installDevHttpBypass()
-		installDevGetenvKeyHook()
-		installDevExecutorRequestHooks()
+		task.wait(0)
+		purgeBadBedwarsArtifacts({ log = logger })
+		rawset(shared, 'PistonwareDevSkipKey', true)
+		task.spawn(function()
+			task.wait(0)
+			installDevLoadstringSeam()
+			installDevHttpBypass()
+			installDevGetenvKeyHook()
+			installDevExecutorRequestHooks()
+		end)
 		console:SetLine('Injecting — GitLab bedwars fetch continues in background...')
 		ensureBedwarsDevHooksPatched({ async = true, force = true })
 		task.spawn(function()
@@ -4503,6 +4584,7 @@ local function runPistonwareKeyGate()
 	console:SetProgress(0.12)
 end
 runPistonwareKeyGate()
+task.wait(0)
 
 --[[ Queues the loader for the next server even when this boot never reached main.lua's finishLoading,
 where main.lua queues its own teleport script. It connects once the key has validated, so a teleport
@@ -4900,12 +4982,27 @@ end, errorTrace)
 	logger:addFile('pistonware/loader.log')
 telemetry:addFile('pistonware/loader_telemetry.jsonl')
 
-local releaseOk, releaseError = resolveRelease()
+console:SetLine('Resolving release...')
+console:SetProgress(0.13)
+task.wait(0)
+local releaseResolved = false
+local releaseOk, releaseError = true, nil
+task.spawn(function()
+	task.wait(0)
+	releaseOk = resolveRelease()
+	releaseResolved = true
+end)
+joinBatchWithConsole(function() return releaseResolved end, 45, console, 'Resolving release...', 0.13, 0.05)
+if not releaseResolved then
+	releaseOk = resolveRelease()
+	releaseResolved = true
+end
 if not releaseOk then
 	stopExecution(console, 'version.resolve', releaseError, errorTrace(releaseError))
 	return
 end
 console:SetLine(('Loading %s (%s)...'):format(release.channel, release.version))
+console:SetProgress(0.15)
 
 --[[ Self-repair. pistonware/bootpending_<UserId>.txt is written just before main.lua runs and
 emptied by main.lua once the profile has applied, so finding it filled means this account's last
@@ -5005,10 +5102,24 @@ end
 GUI is mid-teardown (main.lua uninjects it), so the flags get a moment to settle. ]]
 do
 	local playersService = cloneref(game:GetService('Players'))
-	local deadline = os.clock() + 120
-	repeat task.wait() until game:IsLoaded() or console:IsAborted() or os.clock() > deadline
+	local deadline = os.clock() + 90
+	local tick = 0
+	repeat
+		tick += 1
+		if tick % 20 == 0 then
+			console:SetLine('Waiting for ROBLOX to load...')
+		end
+		task.wait()
+	until game:IsLoaded() or console:IsAborted() or os.clock() > deadline
 	console:SetProgress(0.24)
-	repeat task.wait() until playersService.LocalPlayer or console:IsAborted() or os.clock() > deadline
+	tick = 0
+	repeat
+		tick += 1
+		if tick % 20 == 0 then
+			console:SetLine('Waiting for your player...')
+		end
+		task.wait()
+	until playersService.LocalPlayer or console:IsAborted() or os.clock() > deadline
 	if shared.slinky then
 		task.wait(0.25)
 	end
@@ -5021,13 +5132,13 @@ if console:IsAborted() or loaderStopped then deleteInstall() return end
 every other join in this file is: a stalled update must cost the update, not the boot. ]]
 if not updateDone then
 	console:SetLine('Checking for updates...')
-	joinBatch(function() return updateDone end, 60)
+	joinBatchWithConsole(function() return updateDone end, 45, console, 'Checking for updates...', 0.24, 0.16)
 	console:SetLine('')
 	if console:IsAborted() or loaderStopped then deleteInstall() return end
 end
 phase('update check')
 console:SetProgress(0.46)
-waitForBedwarsDevHooksPatched(25)
+waitForBedwarsDevHooksPatched(10, console)
 
 --[[ How many profiles the folder holds: a <name>.json each, or the <name><placeId>.txt of an older
 build until guilibrary.lua has converted it. The profile of another game, <name>.<placeId>.json,
@@ -5236,7 +5347,7 @@ end
 
 phase('config prompt')
 console:SetProgress(0.8)
-waitForBedwarsDevHooksPatched(8)
+waitForBedwarsDevHooksPatched(6, console)
 console:SetLine('Loading pistonware...')
 --[[ Reveals the last couple of rows while main.lua downloads and builds the GUI, so the face
 is still one row short of finished when injection actually completes. ]]
@@ -5272,7 +5383,7 @@ end
 --[[ Runs main.lua under xpcall, so a failure shows on the console line instead of leaving the window on
 'Loading pistonware...', and the buffer keeps the trace. The chunk downloadFile compiled under the
 name 'main' to validate it is the one that runs. ]]
-waitForBedwarsDevHooksPatched(12)
+waitForBedwarsDevHooksPatched(8, console)
 local ok, result = xpcall(function()
 	local source, chunk = downloadFile('pistonware/main.lua', nil, 'main')
 	local compileError
