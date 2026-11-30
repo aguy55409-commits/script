@@ -1320,8 +1320,10 @@ local function patchBedwarsAdapterDevHooks()
 	if not DEV_SKIP_KEY or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then return end
 	local path = 'pistonware/games/6872274481.lua'
 	if not isfile(path) then return end
+	task.wait(0)
 	local ok, body = pcall(readfile, path)
 	if not ok or type(body) ~= 'string' then return end
+	task.wait(0)
 	local changed = false
 	if body:find(BEDWARS_CACHE_HOOK, 1, true) and not body:find('PistonwarePreferGitlabBedwars cache skip', 1, true) then
 		local innerCache = [[    do
@@ -1655,6 +1657,7 @@ end, errorTrace)
 		end
 	end
 	if changed then
+		task.wait(0)
 		pcall(writefile, path, body)
 	end
 end
@@ -1667,8 +1670,10 @@ local function patchMainBedwarsBootGate()
 	end
 	local path = 'pistonware/main.lua'
 	if not isfile(path) then return end
+	task.wait(0)
 	local ok, body = pcall(readfile, path)
 	if not ok or type(body) ~= 'string' then return end
+	task.wait(0)
 	local changed = false
 	if not body:find(BEDWARS_BOOT_GATE, 1, true) then
 		local helper = [[
@@ -1705,6 +1710,7 @@ end
 		changed = true
 	end
 	if changed then
+		task.wait(0)
 		pcall(writefile, path, body)
 	end
 end
@@ -1749,10 +1755,53 @@ local function waitDevBedwarsPayloadAfterMain(console, logger)
 	return false
 end
 
-local function ensureBedwarsDevHooksPatched()
+local bedwarsHooksPatchedThisBoot = false
+local bedwarsHooksPatchInFlight = false
+
+local function runBedwarsDevHooksPatch(force)
 	if not allowDevSkipKey then return end
+	if bedwarsHooksPatchInFlight then
+		local deadline = os.clock() + 45
+		while bedwarsHooksPatchInFlight and os.clock() < deadline do
+			task.wait(0.05)
+		end
+	end
+	if bedwarsHooksPatchedThisBoot and not force then return end
+	bedwarsHooksPatchInFlight = true
+	task.wait(0)
 	patchBedwarsAdapterDevHooks()
+	task.wait(0)
 	patchMainBedwarsBootGate()
+	bedwarsHooksPatchedThisBoot = true
+	bedwarsHooksPatchInFlight = false
+	rawset(shared, 'PistonwareBedwarsHooksPatched', true)
+end
+
+--[[ force: re-run patches; async: defer to a worker (inject must not block on huge adapter I/O). ]]
+local function ensureBedwarsDevHooksPatched(opts)
+	opts = type(opts) == 'table' and opts or {}
+	if bedwarsHooksPatchedThisBoot and not opts.force then return true end
+	if opts.async then
+		task.spawn(function()
+			runBedwarsDevHooksPatch(opts.force)
+		end)
+		return bedwarsHooksPatchedThisBoot
+	end
+	runBedwarsDevHooksPatch(opts.force)
+	return bedwarsHooksPatchedThisBoot
+end
+
+local function waitForBedwarsDevHooksPatched(seconds)
+	seconds = tonumber(seconds) or 20
+	if bedwarsHooksPatchedThisBoot or not allowDevSkipKey then return true end
+	local deadline = os.clock() + seconds
+	while not bedwarsHooksPatchedThisBoot and os.clock() < deadline do
+		task.wait(0.05)
+	end
+	if not bedwarsHooksPatchedThisBoot then
+		runBedwarsDevHooksPatch(true)
+	end
+	return bedwarsHooksPatchedThisBoot
 end
 
 if not isDeveloper then
@@ -3899,9 +3948,11 @@ logger:info('console.ready', isReload and 'headless console ready' or 'console r
 opens directly onto it rather than flashing '> INJECTING' for a frame first. ]]
 local skipLuarmorGate = DEV_SKIP_KEY and DEV_FORCE_BEDWARS_NO_LUARMOR and allowDevSkipKey
 if skipLuarmorGate then
-	purgeBadBedwarsArtifacts({ aggressiveCache = true, log = logger })
+	task.spawn(function()
+		purgeBadBedwarsArtifacts({ aggressiveCache = true, log = logger })
+	end)
 	console:SetStatus('INJECTING', nil, '<')
-	console:SetLine('Dev build — force-loading bedwars.lua (no LuaArmor gate)...')
+	console:SetLine('Dev build — injecting (bedwars.lua loads in background)...')
 else
 	console:SetStatus('AUTHENTICATING', nil, '<')
 	console:SetLine('Checking your key...')
@@ -4118,8 +4169,13 @@ local function runPistonwareKeyGate()
 				if readOk and type(readBack) == 'string' and #readBack == #rawBody and not bedwarsPayloadReject(readBack) then
 					shared.PistonwareDevBedwarsCache = BEDWARS_PAYLOAD_CACHE
 					rawset(shared, 'PistonwareBedwarsPrefetchDone', true)
+					rawset(shared, 'PistonwareBedwarsPrefetchReady', true)
 					logger:info('payload.cache', 'cached bedwars payload', {bytes = #body})
-					patchBedwarsAdapterDevHooks()
+					task.wait(0)
+					runBedwarsDevHooksPatch(true)
+					if type(shared.PistonwareOnBedwarsPrefetchReady) == 'function' then
+						pcall(shared.PistonwareOnBedwarsPrefetchReady, true)
+					end
 					return true
 				end
 				purgeBadBedwarsArtifacts({ aggressiveCache = false, log = logger })
@@ -4180,26 +4236,33 @@ local function runPistonwareKeyGate()
 		local devKey = devForceScriptKey()
 		publishScriptKeyEverywhere(devKey)
 		rawset(shared, 'PistonwareDeveloper', nil)
-		purgeBadBedwarsArtifacts({ aggressiveCache = true, log = logger })
-		patchBedwarsAdapterDevHooks()
 		prepareDevSkipEnvironment(false)
 		installDevLoadstringSeam()
 		installDevHttpBypass()
 		installDevGetenvKeyHook()
 		installDevExecutorRequestHooks()
-		console:SetLine('Fetching bedwars.lua from GitLab...')
-		local cached = prefetchBedwarsPayload()
-		if cached then
-			console:SetLine('bedwars.lua cached — continuing boot...')
-		else
-			console:SetLine('bedwars.lua will download when you join BedWars...')
-		end
-		logger:info('key.devforce', 'skipped LuaArmor gate; bedwars payload forced', {cached = cached and true or false})
+		console:SetLine('Injecting — GitLab bedwars fetch continues in background...')
+		ensureBedwarsDevHooksPatched({ async = true, force = true })
+		task.spawn(function()
+			purgeBadBedwarsArtifacts({ aggressiveCache = true, log = logger })
+			task.wait(0)
+			local cached = prefetchBedwarsPayload()
+			if cached then
+				console:SetLine('bedwars.lua cached — combat modules can load')
+			else
+				console:SetLine('bedwars.lua will finish downloading when the adapter runs...')
+			end
+			logger:info('key.devforce', 'bedwars prefetch finished', {cached = cached and true or false})
+		end)
+		logger:info('key.devforce', 'skipped LuaArmor gate; bedwars payload async')
 	end
 
-	if allowDevSkipKey then
-		purgeBadBedwarsArtifacts({ log = logger })
-		patchBedwarsAdapterDevHooks()
+	if allowDevSkipKey and not skipLuarmorGate then
+		task.spawn(function()
+			purgeBadBedwarsArtifacts({ log = logger })
+			task.wait(0)
+			ensureBedwarsDevHooksPatched({ async = true })
+		end)
 	end
 
 	if skipLuarmorGate then
@@ -4964,7 +5027,7 @@ if not updateDone then
 end
 phase('update check')
 console:SetProgress(0.46)
-ensureBedwarsDevHooksPatched()
+waitForBedwarsDevHooksPatched(25)
 
 --[[ How many profiles the folder holds: a <name>.json each, or the <name><placeId>.txt of an older
 build until guilibrary.lua has converted it. The profile of another game, <name>.<placeId>.json,
@@ -5173,7 +5236,7 @@ end
 
 phase('config prompt')
 console:SetProgress(0.8)
-ensureBedwarsDevHooksPatched()
+waitForBedwarsDevHooksPatched(8)
 console:SetLine('Loading pistonware...')
 --[[ Reveals the last couple of rows while main.lua downloads and builds the GUI, so the face
 is still one row short of finished when injection actually completes. ]]
@@ -5209,7 +5272,7 @@ end
 --[[ Runs main.lua under xpcall, so a failure shows on the console line instead of leaving the window on
 'Loading pistonware...', and the buffer keeps the trace. The chunk downloadFile compiled under the
 name 'main' to validate it is the one that runs. ]]
-ensureBedwarsDevHooksPatched()
+waitForBedwarsDevHooksPatched(12)
 local ok, result = xpcall(function()
 	local source, chunk = downloadFile('pistonware/main.lua', nil, 'main')
 	local compileError
