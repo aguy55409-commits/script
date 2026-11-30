@@ -5350,6 +5350,7 @@ end
 
 if runProfileConfigPhases() then return end
 
+local function runLoaderInjectionFinish()
 phase('config prompt')
 console:SetProgress(0.8)
 waitForBedwarsDevHooksPatched(6, console)
@@ -5458,3 +5459,6 @@ a headless reload (which has no window to read) still leaves it on the clipboard
 local failure = 'Injection failed: '..safeText(result, 3000)
 local copied = pcall(function() setclipboard(failure) end)
 stopExecution(console, 'main.load', result, result, failure..(copied and '\n\n(copied to clipboard)' or ''))
+end
+
+runLoaderInjectionFinish()
