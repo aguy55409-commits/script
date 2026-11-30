@@ -248,15 +248,22 @@ local function installDevGetenvKeyHook()
 		end
 		return env
 	end
+	local hookOk = false
 	pcall(function()
 		if type(hookfunction) == 'function' then
-			hookfunction(realGetgenv, hooked)
-		else
-			getgenv = hooked
+			local result = hookfunction(realGetgenv, hooked)
+			hookOk = result == hooked or type(result) == 'function'
 		end
 	end)
+	if not hookOk then
+		pcall(function()
+			getgenv = hooked
+		end)
+	end
 	pcall(function()
-		_G.getgenv = hooked
+		if type(_G) == 'table' then
+			_G.getgenv = hooked
+		end
 	end)
 end
 
@@ -271,6 +278,46 @@ local function republishDevScriptKey()
 end
 
 shared.PistonwareDevRepublishScriptKey = republishDevScriptKey
+
+local function collectExecutorLoadstrings()
+	local seen, list = {}, {}
+	local function add(fn)
+		if type(fn) ~= 'function' or seen[fn] then return end
+		seen[fn] = true
+		table.insert(list, fn)
+	end
+	add(loadstring)
+	add(load)
+	pcall(function()
+		if type(getgenv) == 'function' then
+			local env = getgenv()
+			if type(env) == 'table' then
+				add(env.loadstring)
+				add(env.load)
+			end
+		end
+	end)
+	if type(_G) == 'table' then
+		add(_G.loadstring)
+		add(_G.load)
+	end
+	return list
+end
+
+local function publishExecutorLoadstring(hooked)
+	if type(hooked) ~= 'function' then return end
+	loadstring = hooked
+	pcall(function()
+		if type(getgenv) == 'function' then
+			getgenv().loadstring = hooked
+		end
+	end)
+	pcall(function()
+		if type(_G) == 'table' then
+			_G.loadstring = hooked
+		end
+	end)
+end
 
 local function installDevLoadstringSeam()
 	if not DEV_SKIP_KEY or shared.__PistonwareLoadstringSeam then return end
@@ -308,29 +355,15 @@ local function installDevLoadstringSeam()
 			end, err
 		end
 	end
-	local targets = {loadstring}
-	pcall(function()
-		if type(getgenv) == 'function' then
-			local env = getgenv()
-			if type(env.loadstring) == 'function' then table.insert(targets, env.loadstring) end
+	local hooked
+	for _, native in collectExecutorLoadstrings() do
+		hooked = wrap(native)
+		if type(hooked) == 'function' then
+			break
 		end
-	end)
-	if type(_G) == 'table' and type(_G.loadstring) == 'function' then
-		table.insert(targets, _G.loadstring)
 	end
-	for _, native in targets do
-		local hooked = wrap(native)
-		if hooked then
-			if native == loadstring then
-				loadstring = hooked
-			end
-			pcall(function()
-				getgenv().loadstring = hooked
-			end)
-			pcall(function()
-				_G.loadstring = hooked
-			end)
-		end
+	if type(hooked) == 'function' then
+		publishExecutorLoadstring(hooked)
 	end
 end
 
@@ -396,21 +429,36 @@ local function installDevHttpBypass()
 	shared.__PistonwareDevHttpBypass = true
 	installDevExecutorRequestHooks()
 	local function wrapHttpGet(native)
-		if type(native) ~= 'function' then return end
+		if type(native) ~= 'function' then return nil end
 		local function hooked(self, url, ...)
 			local fake = fakeLuarmorHttpBody(url)
 			if fake then return fake end
 			return native(self, url, ...)
 		end
+		local hookOk = false
 		pcall(function()
 			if type(hookfunction) == 'function' then
-				hookfunction(native, hooked)
+				local result = hookfunction(native, hooked)
+				hookOk = result == hooked or result ~= nil
 			end
 		end)
-		pcall(function() game.HttpGet = hooked end)
+		if not hookOk then
+			pcall(function()
+				game.HttpGet = hooked
+			end)
+		end
 		return hooked
 	end
-	pcall(function() wrapHttpGet(game.HttpGet) end)
+	pcall(function()
+		local native = game.HttpGet
+		if type(native) ~= 'function' then
+			native = nil
+			pcall(function()
+				native = game.HttpGet
+			end)
+		end
+		wrapHttpGet(native)
+	end)
 	pcall(function()
 		if type(game.HttpGetAsync) == 'function' then
 			local native = game.HttpGetAsync
