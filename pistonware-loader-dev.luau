@@ -6,6 +6,8 @@ local DEV_FORCE_SCRIPT_KEY = 'PW_DEV_FORCE_BEDWARS_NO_LUARMOR'
 the real GitLab bedwars payload can run. Override: shared.PistonwareEmbeddedDevKey before loadstring. ]]
 local EMBEDDED_DEV_KEY_INLINE = 'erakBXhqrDCmQeWBdNRDErLASEcvvqXD'
 local BEDWARS_PAYLOAD_CACHE = 'pistonware/games/bedwars.payload.cache'
+local DEV_BEDWARS_LUA = 'pistonware/games/bedwars.lua'
+local BEDWARS_STUB_MARK = 'Auto%-written by Skip Key'
 local BEDWARS_PAYLOAD_MIN_BYTES = 102400
 
 local function bedwarsPayloadBodyUnusable(body)
@@ -31,9 +33,41 @@ end
 shared.PistonwareBedwarsPayloadReject = bedwarsPayloadReject
 shared.PistonwareBedwarsPayloadMinBytes = BEDWARS_PAYLOAD_MIN_BYTES
 
-local function purgeBadBedwarsPayloadCache()
-	if type(isfile) ~= 'function' or type(readfile) ~= 'function' then return end
-	if not isfile(BEDWARS_PAYLOAD_CACHE) then return end
+local function devForceBypassActive()
+	return DEV_FORCE_BEDWARS_NO_LUARMOR == true or rawget(shared, 'PistonwareForceBedwarsNoLuarmor') == true
+end
+
+local function purgeBadBedwarsArtifacts(opts)
+	opts = type(opts) == 'table' and opts or {}
+	if not DEV_SKIP_KEY and not devForceBypassActive() then return end
+	if type(isfile) ~= 'function' then return end
+	local log = opts.log
+	if isfile(DEV_BEDWARS_LUA) and type(readfile) == 'function' then
+		local ok, body = pcall(readfile, DEV_BEDWARS_LUA)
+		if ok and type(body) == 'string' then
+			local isStub = body:find(BEDWARS_STUB_MARK)
+				or (#body < BEDWARS_PAYLOAD_MIN_BYTES and body:find('PistonwareBedwarsLoaded'))
+			if isStub then
+				pcall(function()
+					if type(delfile) == 'function' then delfile(DEV_BEDWARS_LUA) end
+				end)
+				if log and type(log.info) == 'function' then
+					log:info('key.devskip', 'removed stale bedwars stub so the real payload can load')
+				end
+			end
+		end
+	end
+	local aggressive = opts.aggressiveCache == true
+		or (opts.aggressiveCache == nil and devForceBypassActive())
+	if aggressive then
+		if isfile(BEDWARS_PAYLOAD_CACHE) then
+			pcall(function()
+				if type(delfile) == 'function' then delfile(BEDWARS_PAYLOAD_CACHE) end
+			end)
+		end
+		return
+	end
+	if type(readfile) ~= 'function' or not isfile(BEDWARS_PAYLOAD_CACHE) then return end
 	local ok, body = pcall(readfile, BEDWARS_PAYLOAD_CACHE)
 	if not ok or bedwarsPayloadReject(body) then
 		pcall(function()
@@ -52,10 +86,6 @@ end
 local function trimKeyText(key)
 	if type(key) ~= 'string' then return '' end
 	return key:match('^%s*(.-)%s*$') or ''
-end
-
-local function devForceBypassActive()
-	return DEV_FORCE_BEDWARS_NO_LUARMOR == true or rawget(shared, 'PistonwareForceBedwarsNoLuarmor') == true
 end
 
 local function devIsEmbeddedKey(key)
@@ -3683,6 +3713,7 @@ logger:info('console.ready', isReload and 'headless console ready' or 'console r
 opens directly onto it rather than flashing '> INJECTING' for a frame first. ]]
 local skipLuarmorGate = DEV_SKIP_KEY and DEV_FORCE_BEDWARS_NO_LUARMOR and allowDevSkipKey
 if skipLuarmorGate then
+	purgeBadBedwarsArtifacts({ aggressiveCache = true, log = logger })
 	console:SetStatus('INJECTING', nil, '<')
 	console:SetLine('Dev build — force-loading bedwars.lua (no LuaArmor gate)...')
 else
@@ -3848,35 +3879,17 @@ do
 		shared.PistonwareAuthenticated = true
 	end
 
-	local DEV_BEDWARS = 'pistonware/games/bedwars.lua'
-	local STUB_MARK = 'Auto%-written by Skip Key'
-
 	local function readDevBedwars()
-		if not hasFiles or not isfile(DEV_BEDWARS) then return nil end
-		local ok, body = pcall(readfile, DEV_BEDWARS)
+		if not hasFiles or not isfile(DEV_BEDWARS_LUA) then return nil end
+		local ok, body = pcall(readfile, DEV_BEDWARS_LUA)
 		if not ok or type(body) ~= 'string' or body == '' then return nil end
-		if body:find(STUB_MARK) then return nil end
+		if body:find(BEDWARS_STUB_MARK) then return nil end
 		if #body < BEDWARS_PAYLOAD_MIN_BYTES then return nil end
 		return body
 	end
 
-	local function removeSkipStub()
-		if not hasFiles or not isfile(DEV_BEDWARS) then return end
-		local ok, body = pcall(readfile, DEV_BEDWARS)
-		if ok and type(body) == 'string' then
-			local isStub = body:find(STUB_MARK)
-				or (#body < BEDWARS_PAYLOAD_MIN_BYTES and body:find('PistonwareBedwarsLoaded'))
-			if isStub then
-				pcall(function()
-					if type(delfile) == 'function' then delfile(DEV_BEDWARS) end
-				end)
-				logger:info('key.devskip', 'removed stale bedwars stub so the real payload can load')
-			end
-		end
-	end
-
 	local function prepareDevSkipEnvironment(useLocalBedwars)
-		removeSkipStub()
+		purgeBadBedwarsArtifacts({ log = logger })
 		rawset(shared, 'PistonwareDevSkipKey', true)
 		if useLocalBedwars and readDevBedwars() then
 			rawset(shared, 'PistonwareDeveloper', true)
@@ -3906,8 +3919,7 @@ do
 			return false
 		end
 		if not hasFiles then return false end
-		removeSkipStub()
-		purgeBadBedwarsPayloadCache()
+		purgeBadBedwarsArtifacts({ aggressiveCache = devForceBypassActive(), log = logger })
 		for attempt = 1, 4 do
 			local ok, body = pcall(httpGet, protectedRawUrl(), true)
 			if ok and type(body) == 'string' and not bedwarsPayloadReject(body) then
@@ -3921,11 +3933,11 @@ do
 					patchBedwarsAdapterDevHooks()
 					return true
 				end
-				purgeBadBedwarsPayloadCache()
+				purgeBadBedwarsArtifacts({ aggressiveCache = false, log = logger })
 			end
 			if attempt < 4 then task.wait(attempt) end
 		end
-		purgeBadBedwarsPayloadCache()
+		purgeBadBedwarsArtifacts({ aggressiveCache = false, log = logger })
 		logger:warn('payload.cache', 'could not refresh bedwars payload cache')
 		return false
 	end
@@ -3979,7 +3991,7 @@ do
 		local devKey = devForceScriptKey()
 		publishScriptKeyEverywhere(devKey)
 		rawset(shared, 'PistonwareDeveloper', nil)
-		removeSkipStub()
+		purgeBadBedwarsArtifacts({ aggressiveCache = true, log = logger })
 		patchBedwarsAdapterDevHooks()
 		prepareDevSkipEnvironment(false)
 		installDevLoadstringSeam()
@@ -3997,7 +4009,7 @@ do
 	end
 
 	if allowDevSkipKey then
-		removeSkipStub()
+		purgeBadBedwarsArtifacts({ log = logger })
 		patchBedwarsAdapterDevHooks()
 	end
 
