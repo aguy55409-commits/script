@@ -1398,6 +1398,11 @@ local function patchBedwarsAdapterDevHooks()
 			changed = true
 		end
 	end
+	local dupReject = "            if type(shared.PistonwareBedwarsPayloadReject) == 'function' and shared.PistonwareBedwarsPayloadReject(text) then return nil end\n"
+	while body:find(dupReject .. dupReject, 1, true) do
+		body = body:gsub(dupReject .. dupReject, dupReject, 1)
+		changed = true
+	end
 	if not body:find(BEDWARS_REPUBLISH_HOOK, 1, true) then
 		local old = "local function republishKey()\n    local key = shared.PistonwareKey\n    if type(key) ~= 'string' or key == '' then return false end"
 		local neu = "local function republishKey()\n    local key = shared.PistonwareKey\n    if type(key) ~= 'string' or key == '' then\n        key = shared.PistonwareDevEmbeddedKey\n    end\n    if type(key) ~= 'string' or key == '' then return false end\n    -- PistonwareDevRepublish"
@@ -1432,6 +1437,13 @@ local function patchBedwarsAdapterDevHooks()
 		if body:find(dlOld, 1, true) then
 			body = body:gsub(dlOld, dlNew, 1)
 			changed = true
+		else
+			local fnStart = body:find('local function downloadBedwars()', 1, true)
+			local devBranch = fnStart and body:find('\n    if shared%.PistonwareDeveloper then', fnStart, true)
+			if fnStart and devBranch and devBranch < fnStart + 800 then
+				body = body:sub(1, devBranch) .. '\n    if rawget(shared, \'PistonwareForceBedwarsNoLuarmor\') then\n        rawset(shared, \'PistonwareDeveloper\', nil)\n    end\n    -- PistonwareForceDownloadBedwars' .. body:sub(devBranch)
+				changed = true
+			end
 		end
 	end
 	local forceKeyBlock = [[
@@ -1453,7 +1465,7 @@ if not keyPublished and rawget(shared, 'PistonwareForceBedwarsNoLuarmor') then
     keyPublished = true
 end
 if not keyPublished then -- PistonwareForceBedwarsPayload]]
-	if body:find(BEDWARS_FORCE_RUN, 1, true) and not body:find(BEDWARS_FORCE_PUBLISH, 1, true) then
+	if not body:find(BEDWARS_FORCE_PUBLISH, 1, true) and not body:find('keyPublished = republishKey()', 1, true) then
 		local patterns = {
 			'if not %(republishKey%(%) or rawget%(shared, [^\n]+) then %-%- PistonwareForceBedwarsPayload',
 			'if not republishKey%(%) then',
@@ -1607,6 +1619,13 @@ end, errorTrace)
 		if body:find(fetchOld, 1, true) then
 			body = body:gsub(fetchOld, fetchNew, 1)
 			changed = true
+		elseif body:find('PistonwareForcePayloadFetch', 1, true) and body:find('\tfetch.ok, fetch.body = pcall', 1, true) then
+			local spawnStart = body:find('\ttask.spawn(function()', body:find('PistonwareForcePayloadFetch', 1, true) or 1, true)
+			local spawnEnd = spawnStart and body:find('\tend)\n', spawnStart, true)
+			if spawnStart and spawnEnd then
+				body = body:sub(1, spawnStart - 1) .. '\t' .. fetchNew .. '\n' .. body:sub(spawnEnd + 1)
+				changed = true
+			end
 		end
 	end
 	if not body:find(BEDWARS_BODY_CHECK, 1, true) then
@@ -1618,9 +1637,122 @@ end, errorTrace)
 			changed = true
 		end
 	end
+	if not body:find('PistonwareBedwarsBytesLog', 1, true) then
+		local bytesNeedle = '            if networkFunc then return res end'
+		local bytesNew = [[            if networkFunc then
+				bufferCall('print', 'bedwars.download', ('accepted network payload (%d bytes)'):format(#res)) -- PistonwareBedwarsBytesLog
+                return res
+            end]]
+		if body:find(bytesNeedle, 1, true) then
+			body = body:gsub(bytesNeedle, bytesNew, 1)
+			changed = true
+		end
+		local cacheNeedle = "bufferCall('print', 'bedwars.cache', 'running cached BedWars payload')"
+		local cacheNew = "bufferCall('print', 'bedwars.cache', ('running cached BedWars payload (%d bytes)'):format(#cached)) -- PistonwareBedwarsBytesLog"
+		if body:find(cacheNeedle, 1, true) and not body:find('PistonwareBedwarsBytesLog', 1, true) then
+			body = body:gsub(cacheNeedle, cacheNew, 1)
+			changed = true
+		end
+	end
 	if changed then
 		pcall(writefile, path, body)
 	end
+end
+
+local BEDWARS_BOOT_GATE = 'PistonwareBedwarsBootGate'
+
+local function patchMainBedwarsBootGate()
+	if not allowDevSkipKey or type(isfile) ~= 'function' or type(readfile) ~= 'function' or type(writefile) ~= 'function' then
+		return
+	end
+	local path = 'pistonware/main.lua'
+	if not isfile(path) then return end
+	local ok, body = pcall(readfile, path)
+	if not ok or type(body) ~= 'string' then return end
+	local changed = false
+	if not body:find(BEDWARS_BOOT_GATE, 1, true) then
+		local helper = [[
+local function pistonwareBedwarsPlace()
+	local id = game.PlaceId
+	return id == 6872274481 or id == 8444591321 or id == 8560631822
+end
+-- PistonwareBedwarsBootGate
+]]
+		local anchor = 'local function waitForModules()'
+		if body:find(anchor, 1, true) then
+			body = body:gsub(anchor, helper .. anchor, 1)
+			changed = true
+		end
+	end
+	local oldComplete = 'local complete = (gameScriptFinished or payloadDone()) and true or false'
+	local newComplete = 'local complete = (payloadDone() or (gameScriptFinished and not pistonwareBedwarsPlace())) and true or false -- PistonwareBedwarsBootGate'
+	if body:find(oldComplete, 1, true) then
+		body = body:gsub(oldComplete, newComplete, 1)
+		changed = true
+	end
+	local oldBranch = 'if gameScriptFinished then\n\t\tapplyProfile(true)'
+	local newBranch = [[if gameScriptFinished then
+		applyProfile((not pistonwareBedwarsPlace() or (shared.PistonwareBedwarsLoaded and shared.bedwars ~= payloadTableBefore)) and true or false) -- PistonwareBedwarsBootGate]]
+	if body:find(oldBranch, 1, true) then
+		body = body:gsub(oldBranch, newBranch, 1)
+		changed = true
+	end
+	local oldLateComplete = '\t\t\tif shared.slinky ~= slinky or not isCurrentBoot() then return end\n\t\t\tcomplete = true'
+	local newLateComplete = [[			if shared.slinky ~= slinky or not isCurrentBoot() then return end
+			complete = (not pistonwareBedwarsPlace() or (shared.PistonwareBedwarsLoaded and shared.bedwars ~= payloadTableBefore)) and true or false -- PistonwareBedwarsBootGate]]
+	if body:find(oldLateComplete, 1, true) then
+		body = body:gsub(oldLateComplete, newLateComplete, 1)
+		changed = true
+	end
+	if changed then
+		pcall(writefile, path, body)
+	end
+end
+
+local BEDWARS_PLACE_IDS = {[6872274481] = true, [8444591321] = true, [8560631822] = true}
+
+local function bedwarsPayloadSignalsOk()
+	if not BEDWARS_PLACE_IDS[game.PlaceId] then return true end
+	if shared.PistonwareBootFailed then return false end
+	return shared.PistonwareBedwarsLoaded == true and type(shared.bedwars) == 'table'
+end
+
+local function waitDevBedwarsPayloadAfterMain(console, logger)
+	if not allowDevSkipKey or not BEDWARS_PLACE_IDS[game.PlaceId] then return true end
+	if not devForceBypassActive() and not DEV_SKIP_KEY then return true end
+	local started = os.clock()
+	local timeout = 125
+	repeat
+		if bedwarsPayloadSignalsOk() then
+			if logger and type(logger.info) == 'function' then
+				logger:info('payload.ready', 'bedwars payload signalled', {elapsed = os.clock() - started})
+			end
+			return true
+		end
+		if shared.PistonwareBootFailed then break end
+		task.wait(0.25)
+	until os.clock() - started > timeout
+	local fail = shared.PistonwareBootFailure
+	local stage = type(fail) == 'table' and fail.stage or shared.PistonwareBootFailed and 'bedwars.payload' or 'bedwars.payload.timeout'
+	local detail = type(fail) == 'table' and fail.error or 'GitLab bedwars.lua did not finish loading'
+	if logger and type(logger.warn) == 'function' then
+		logger:warn('payload.missing', 'bedwars payload did not signal ready', {stage = stage, detail = detail, seconds = os.clock() - started})
+	end
+	if console and type(console.SetLine) == 'function' then
+		console:SetLine('BedWars combat modules did not load ('..tostring(stage)..'). Check pistonware/loader.log')
+	end
+	pcall(function()
+		if type(shared.slinky) == 'table' and type(shared.slinky.notify) == 'function' then
+			shared.slinky:notify('Pistonware', 'BedWars combat modules did not load ('..tostring(stage)..'). Re-run the dev loader.', 25, 'alert')
+		end
+	end)
+	return false
+end
+
+local function ensureBedwarsDevHooksPatched()
+	if not allowDevSkipKey then return end
+	patchBedwarsAdapterDevHooks()
+	patchMainBedwarsBootGate()
 end
 
 if not isDeveloper then
@@ -3946,7 +4078,9 @@ local function runPistonwareKeyGate()
 	local function prepareDevSkipEnvironment(useLocalBedwars)
 		purgeBadBedwarsArtifacts({ log = logger })
 		rawset(shared, 'PistonwareDevSkipKey', true)
-		if useLocalBedwars and readDevBedwars() then
+		if devForceBypassActive() then
+			rawset(shared, 'PistonwareDeveloper', nil)
+		elseif useLocalBedwars and readDevBedwars() then
 			rawset(shared, 'PistonwareDeveloper', true)
 			logger:info('key.devskip', 'using local pistonware/games/bedwars.lua')
 			for _, place in {'6872274481', '6872265039', '8444591321', '8560631822'} do
@@ -4830,6 +4964,7 @@ if not updateDone then
 end
 phase('update check')
 console:SetProgress(0.46)
+ensureBedwarsDevHooksPatched()
 
 --[[ How many profiles the folder holds: a <name>.json each, or the <name><placeId>.txt of an older
 build until guilibrary.lua has converted it. The profile of another game, <name>.<placeId>.json,
@@ -5038,6 +5173,7 @@ end
 
 phase('config prompt')
 console:SetProgress(0.8)
+ensureBedwarsDevHooksPatched()
 console:SetLine('Loading pistonware...')
 --[[ Reveals the last couple of rows while main.lua downloads and builds the GUI, so the face
 is still one row short of finished when injection actually completes. ]]
@@ -5073,6 +5209,7 @@ end
 --[[ Runs main.lua under xpcall, so a failure shows on the console line instead of leaving the window on
 'Loading pistonware...', and the buffer keeps the trace. The chunk downloadFile compiled under the
 name 'main' to validate it is the one that runs. ]]
+ensureBedwarsDevHooksPatched()
 local ok, result = xpcall(function()
 	local source, chunk = downloadFile('pistonware/main.lua', nil, 'main')
 	local compileError
@@ -5085,6 +5222,10 @@ local ok, result = xpcall(function()
 	return chunk()
 end, errorTrace)
 injecting = false
+local bedwarsReady = ok and waitDevBedwarsPayloadAfterMain(console, logger)
+if ok and not bedwarsReady and devForceBypassActive() then
+	shared.PistonwareBootFailed = true
+end
 phase('main.lua')
 stopHoldingLogs()
 --[[ Consumed only now: main.lua reads the flag itself while loading (it suppresses the 'Finished
@@ -5111,10 +5252,19 @@ vouch for files at the previous commit or files that are not there; held back, t
 them again. ]]
 if ok then
 	local cacheSound = not cacheWriteFailed and not shared.PistonwareCacheWriteFailed and not shared.PistonwareBootFailed
+		and bedwarsReady ~= false
 	if (release.cacheReady or cacheReconciled or isDeveloper) and cacheSound then
 		persistReleaseMarker()
 	elseif not cacheSound then
 		logger:warn('version.marker', 'release marker held back: a cache write did not land or the boot did not finish')
+	end
+	if bedwarsReady == false and devForceBypassActive() then
+		logger:warn('loader.complete', 'injection finished but BedWars payload did not load', {
+			channel = release.channel,
+			version = release.version,
+		})
+		console:Finish('Injected (adapter only — BedWars payload missing).', 8)
+		return result
 	end
 	logger:info('loader.complete', 'injection succeeded', {
 		channel = release.channel,
