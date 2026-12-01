@@ -3,6 +3,11 @@
 local BLOCK_SIZE = 3
 local WALK_DEFAULT = 14
 local RUN_DEFAULT = 20
+local ATTACK_RANGE_BUFFER = 2
+
+local CollectionService = game:GetService('CollectionService')
+local Players = game:GetService('Players')
+local Workspace = game:GetService('Workspace')
 
 local function isolatedRequire(moduleScript)
 	if not moduleScript or not moduleScript:IsA('ModuleScript') then
@@ -23,32 +28,47 @@ local function isolatedRequire(moduleScript)
 	return ok, result
 end
 
+local KNIT_PATHS = {
+	function()
+		local rs = game:GetService('ReplicatedStorage')
+		local node = rs:FindFirstChild('rbxts_include')
+		node = node and node:FindFirstChild('node_modules')
+		node = node and node:FindFirstChild('@easy-games')
+		node = node and node:FindFirstChild('knit')
+		node = node and node:FindFirstChild('src')
+		node = node and node:FindFirstChild('Knit')
+		return node and node:FindFirstChild('KnitClient')
+	end,
+	function()
+		local rs = game:GetService('ReplicatedStorage')
+		local knit = rs:FindFirstChild('Knit') or rs:FindFirstChild('KnitClient', true)
+		return knit and knit:IsA('ModuleScript') and knit or nil
+	end,
+	function()
+		return game:GetService('StarterPlayer'):FindFirstChild('StarterPlayerScripts', true)
+			and game:GetService('StarterPlayer').StarterPlayerScripts:FindFirstChild('TS', true)
+	end
+}
+
 local function knitClientScript()
-	local rs = game:GetService('ReplicatedStorage')
-	local node = rs:FindFirstChild('rbxts_include')
-	node = node and node:FindFirstChild('node_modules')
-	node = node and node:FindFirstChild('@easy-games')
-	node = node and node:FindFirstChild('knit')
-	node = node and node:FindFirstChild('src')
-	node = node and node:FindFirstChild('Knit')
-	return node and node:FindFirstChild('KnitClient')
+	for _, resolver in KNIT_PATHS do
+		local ok, mod = pcall(resolver)
+		if ok and mod and mod:IsA('ModuleScript') then
+			return mod
+		end
+	end
+	return nil
 end
 
 local function waitKnitClient(api, deadlineSec)
 	deadlineSec = deadlineSec or 35
 	local clientScript = knitClientScript()
 	if not clientScript then
-		api.log('KnitClient module missing (rbxts_include path)')
+		api.log('KnitClient module missing (all resolve paths)')
 		return nil, 'KnitClient script not found'
 	end
-	local knitFolder = clientScript.Parent
-	if not (knitFolder and knitFolder:FindFirstChild('Services')) then
-		api.log('Knit Services folder missing — Knit may not be initialized')
-	end
 
-	local observing = false
-	local started = false
-	local lastErr
+	local observing, started, lastErr = false, false, nil
 	local deadline = os.clock() + deadlineSec
 
 	while os.clock() < deadline do
@@ -72,7 +92,7 @@ local function waitKnitClient(api, deadlineSec)
 				return client
 			end
 		end
-		task.wait(0.12)
+		task.wait(0.1)
 	end
 
 	local msg = lastErr or 'Knit Controllers empty after wait'
@@ -80,17 +100,28 @@ local function waitKnitClient(api, deadlineSec)
 	return nil, msg
 end
 
+local ENTITY_UTIL_PATHS = {
+	function()
+		local rs = game:GetService('ReplicatedStorage')
+		local mod = rs:FindFirstChild('TS')
+		mod = mod and mod:FindFirstChild('entity')
+		mod = mod and mod:FindFirstChild('entity-util')
+		return mod
+	end,
+	function()
+		return game:GetService('ReplicatedStorage'):FindFirstChild('entity-util', true)
+	end,
+}
+
 local function getEntityUtilModule()
-	local rs = game:GetService('ReplicatedStorage')
-	local mod = rs:FindFirstChild('TS')
-	mod = mod and mod:FindFirstChild('entity')
-	mod = mod and mod:FindFirstChild('entity-util')
-	if not mod then
-		return nil
-	end
-	local ok, pack = isolatedRequire(mod)
-	if ok and type(pack) == 'table' then
-		return pack.EntityUtil
+	for _, resolver in ENTITY_UTIL_PATHS do
+		local mod = resolver()
+		if mod and mod:IsA('ModuleScript') then
+			local ok, pack = isolatedRequire(mod)
+			if ok and type(pack) == 'table' and type(pack.EntityUtil) == 'table' then
+				return pack.EntityUtil
+			end
+		end
 	end
 	return nil
 end
@@ -180,6 +211,11 @@ return {
 			return k and k.Controllers and k.Controllers.SwordController or nil
 		end
 
+		local function blockBreakController()
+			local k = knit()
+			return k and k.Controllers and k.Controllers.BlockBreakController or nil
+		end
+
 		local function blockPlacer()
 			local k = knit()
 			if not k or not k.Controllers then
@@ -200,21 +236,6 @@ return {
 			return getEntityUtilModule()
 		end
 
-		local function swingFallback(sword)
-			if sword and type(sword.mobileSwingPressed) == 'function' then
-				local ok = pcall(function()
-					sword:mobileSwingPressed(false)
-				end)
-				if ok then
-					return true
-				end
-			end
-			vimClick()
-			return true
-		end
-
-		local Players = game:GetService('Players')
-
 		local function modelRoot(model)
 			if not model then
 				return nil
@@ -230,6 +251,79 @@ return {
 			return inst
 		end
 
+		local function localAttackEntity(util)
+			if not util then
+				return nil
+			end
+			if type(util.getLocalPlayerEntity) == 'function' then
+				return util:getLocalPlayerEntity()
+			end
+			return util:getEntity(Players.LocalPlayer)
+		end
+
+		local function isTrainingOrDummy(inst)
+			if not inst then
+				return false
+			end
+			if CollectionService:HasTag(inst, 'trainingRoomDummy') then
+				return true
+			end
+			if inst:GetAttribute('DummyPlayerEntity') == true then
+				return true
+			end
+			if inst:GetAttribute('PetrifyId') ~= nil then
+				return true
+			end
+			for _, tag in CollectionService:GetTags(inst) do
+				if string.find(tag, 'petrified-player', 1, true) then
+					return true
+				end
+			end
+			return false
+		end
+
+		local function canTargetEntity(localEnt, util, ent, inst)
+			if not ent or not inst then
+				return false
+			end
+			if localEnt and type(localEnt.canAttack) == 'function' then
+				local ok, can = pcall(function()
+					return localEnt:canAttack(ent) == true
+				end)
+				if ok and can then
+					return true
+				end
+			end
+			if isTrainingOrDummy(inst) then
+				return true
+			end
+			if inst ~= Players.LocalPlayer.Character and Players:GetPlayerFromCharacter(inst) then
+				if localEnt and type(localEnt.canAttack) == 'function' then
+					return false
+				end
+				return inst ~= Players.LocalPlayer.Character
+			end
+			return false
+		end
+
+		local function taggedEntityInstances()
+			local list = {}
+			local seen = {}
+			for _, inst in CollectionService:GetTagged('entity') do
+				if inst:IsA('Model') and inst.Parent and not seen[inst] then
+					seen[inst] = true
+					table.insert(list, inst)
+				end
+			end
+			for _, inst in CollectionService:GetTagged('trainingRoomDummy') do
+				if inst:IsA('Model') and inst.Parent and not seen[inst] then
+					seen[inst] = true
+					table.insert(list, inst)
+				end
+			end
+			return list
+		end
+
 		local function combatTargetFromEntity(util, ent, myRoot, rangeCap)
 			if not ent or type(ent.getInstance) ~= 'function' then
 				return nil
@@ -242,11 +336,16 @@ return {
 			if not root then
 				return nil
 			end
-			if type(ent.isAlive) == 'function' and ent:isAlive() ~= true then
-				return nil
+			if type(ent.isAlive) == 'function' then
+				local aliveOk, alive = pcall(function()
+					return ent:isAlive() == true
+				end)
+				if aliveOk and not alive then
+					return nil
+				end
 			end
 			local dist = (myRoot.Position - root.Position).Magnitude
-			if rangeCap and dist > rangeCap then
+			if rangeCap and dist > rangeCap + ATTACK_RANGE_BUFFER then
 				return nil
 			end
 			local plr
@@ -266,33 +365,10 @@ return {
 			}
 		end
 
-		local function localAttackEntity(util)
-			if not util then
-				return nil
-			end
-			if type(util.getLocalPlayerEntity) == 'function' then
-				return util:getLocalPlayerEntity()
-			end
-			return util:getEntity(Players.LocalPlayer)
-		end
-
-		local function enemyEntityInstances(util, localEnt)
-			if util and localEnt and type(util.getAliveEnemyEntityInstances) == 'function' then
-				return util:getAliveEnemyEntityInstances(localEnt)
-			end
-			if util and type(util.getAliveEntityInstances) == 'function' then
-				return util:getAliveEntityInstances()
-			end
-			return {}
-		end
-
 		local function getTargets(range)
 			range = range or math.huge
 			local util = entityUtil()
 			local localEnt = localAttackEntity(util)
-			if not util or not localEnt then
-				return {}
-			end
 			local myRoot = modelRoot(Players.LocalPlayer.Character)
 			if not myRoot then
 				return {}
@@ -300,14 +376,63 @@ return {
 
 			local targets = {}
 			local seen = {}
-			for _, inst in ipairs(enemyEntityInstances(util, localEnt)) do
-				if not seen[inst] then
-					seen[inst] = true
-					local ent = util:getEntity(inst)
-					if ent and type(localEnt.canAttack) == 'function' and localEnt:canAttack(ent) == true then
-						local t = combatTargetFromEntity(util, ent, myRoot, range)
-						if t then
-							table.insert(targets, t)
+			local instances = {}
+
+			if util and localEnt and type(util.getAliveEnemyEntityInstances) == 'function' then
+				local ok, list = pcall(function()
+					return util:getAliveEnemyEntityInstances(localEnt)
+				end)
+				if ok and type(list) == 'table' then
+					instances = list
+				end
+			end
+			if #instances == 0 and util and type(util.getAliveEntityInstances) == 'function' then
+				local ok, list = pcall(function()
+					return util:getAliveEntityInstances()
+				end)
+				if ok and type(list) == 'table' then
+					instances = list
+				end
+			end
+			if #instances == 0 then
+				instances = taggedEntityInstances()
+			else
+				for _, inst in taggedEntityInstances() do
+					table.insert(instances, inst)
+				end
+			end
+
+			for _, inst in ipairs(instances) do
+				if inst == Players.LocalPlayer.Character then
+					continue
+				end
+				if seen[inst] then
+					continue
+				end
+				seen[inst] = true
+				local ent = util and util:getEntity(inst)
+				if not ent and util and type(util.getEntityFromDescendant) == 'function' then
+					ent = util:getEntityFromDescendant(inst)
+				end
+				if ent and canTargetEntity(localEnt, util, ent, inst) then
+					local t = combatTargetFromEntity(util, ent, myRoot, range)
+					if t then
+						table.insert(targets, t)
+					end
+				elseif isTrainingOrDummy(inst) then
+					local root = modelRoot(inst)
+					if root then
+						local dist = (myRoot.Position - root.Position).Magnitude
+						if not range or dist <= range + ATTACK_RANGE_BUFFER then
+							table.insert(targets, {
+								entity = ent,
+								instance = inst,
+								player = Players:GetPlayerFromCharacter(inst),
+								id = sampleKeyForInstance(inst),
+								name = inst.Name,
+								dist = dist,
+								root = root,
+							})
 						end
 					end
 				end
@@ -332,6 +457,9 @@ return {
 			if type(target) == 'table' and target.entity then
 				return target.entity, target
 			end
+			if type(target) == 'table' and target.instance and util then
+				return util:getEntity(target.instance), target
+			end
 			if typeof(target) == 'Instance' and target:IsA('Player') then
 				local char = target.Character
 				if char and util then
@@ -340,11 +468,68 @@ return {
 			elseif typeof(target) == 'Instance' and target:IsA('Model') and util then
 				return util:getEntity(target), nil
 			end
-			return nil, nil
+			return nil, target
 		end
 
-		local function nearestHostile(_players, _localPlayer, range)
-			return nearestTarget(range)
+		local function swingDirection(targetTbl)
+			local char = Players.LocalPlayer.Character
+			local myRoot = char and modelRoot(char)
+			if not myRoot then
+				return nil
+			end
+			local tgtRoot
+			if type(targetTbl) == 'table' then
+				tgtRoot = targetTbl.root or modelRoot(targetTbl.instance)
+			elseif typeof(targetTbl) == 'Instance' then
+				tgtRoot = modelRoot(targetTbl)
+			end
+			if not tgtRoot then
+				return myRoot.CFrame.LookVector
+			end
+			local delta = tgtRoot.Position - myRoot.Position
+			if delta.Magnitude < 0.05 then
+				return myRoot.CFrame.LookVector
+			end
+			return delta.Unit
+		end
+
+		local function activateHandTool(sword)
+			if sword and type(sword.getHandItem) == 'function' then
+				local ok, hand = pcall(function()
+					return sword:getHandItem()
+				end)
+				if ok and hand and hand.tool and type(hand.tool.Activate) == 'function' then
+					pcall(function()
+						hand.tool:Activate()
+					end)
+					return true
+				end
+			end
+			return false
+		end
+
+		local function swingFallback(sword)
+			if sword and type(sword.swingSwordInRegion) == 'function' then
+				local ok = pcall(function()
+					sword:swingSwordInRegion()
+				end)
+				if ok then
+					return true
+				end
+			end
+			if sword and type(sword.mobileSwingPressed) == 'function' then
+				local ok = pcall(function()
+					sword:mobileSwingPressed(false)
+				end)
+				if ok then
+					return true
+				end
+			end
+			if activateHandTool(sword) then
+				return true
+			end
+			vimClick()
+			return false
 		end
 
 		local function swingAt(target)
@@ -365,19 +550,99 @@ return {
 				end
 			end
 
-			local ent = resolveSwingEntity(target, util)
+			local ent, targetTbl = resolveSwingEntity(target, util)
+			local direction = swingDirection(targetTbl or target)
+
 			if sword and ent and type(sword.attackEntity) == 'function' then
 				local ok, hit = pcall(function()
-					return sword:attackEntity(ent, nil, nil, nil)
+					return sword:attackEntity(ent, direction, nil, nil)
 				end)
-				if ok and hit then
+				if ok and hit == true then
 					return true
 				end
 				if not ok then
 					api.log('attackEntity error: ' .. tostring(hit))
 				end
+				if ok and hit == false then
+					ok, hit = pcall(function()
+						return sword:attackEntity(ent, direction, nil, { playAnimation = false, playSound = false })
+					end)
+					if ok and hit == true then
+						return true
+					end
+				end
 			end
+
+			if sword and not ent and type(sword.swingSwordInRegion) == 'function' then
+				local ok, _ = pcall(function()
+					return sword:swingSwordInRegion()
+				end)
+				if ok then
+					return true
+				end
+			end
+
 			return swingFallback(sword)
+		end
+
+		local function breakNearestBlock(range)
+			local bbc = blockBreakController()
+			if not bbc or type(bbc.getBlockBreaker) ~= 'function' then
+				return false, 'BlockBreakController missing'
+			end
+			local ok, breaker = pcall(function()
+				return bbc:getBlockBreaker()
+			end)
+			if not ok or not breaker or type(breaker.hitBlock) ~= 'function' then
+				return false, 'BlockBreaker unavailable — equip pickaxe'
+			end
+			local char = Players.LocalPlayer.Character
+			local root = char and modelRoot(char)
+			local cam = Workspace.CurrentCamera
+			if not root or not cam then
+				return false, 'No character'
+			end
+			local rayOrigin = root.Position
+			local rayDir = cam.CFrame.LookVector * (range or 24)
+			local maid = { GiveTask = function(_, fn)
+				if type(fn) == 'function' then
+					fn()
+				end
+			end }
+			local hitOk = pcall(function()
+				breaker:hitBlock(maid, { Origin = rayOrigin, Direction = rayDir })
+			end)
+			return hitOk, hitOk and 'hit' or 'hitBlock failed'
+		end
+
+		local function diagnose()
+			local lines = {}
+			local k = knit()
+			table.insert(lines, 'Knit: ' .. (k and 'ok' or tostring(knitErr or 'fail')))
+			local sword = swordController()
+			table.insert(lines, 'SwordController: ' .. (sword and 'ok' or 'missing'))
+			local util = entityUtil()
+			table.insert(lines, 'EntityUtil: ' .. (util and 'ok' or 'missing'))
+			local localEnt = util and localAttackEntity(util)
+			table.insert(lines, 'Local entity: ' .. (localEnt and 'ok' or 'missing'))
+			local hand
+			if sword and type(sword.getHandItem) == 'function' then
+				local ok, item = pcall(function()
+					return sword:getHandItem()
+				end)
+				if ok and item and item.tool then
+					hand = item.tool.Name
+				end
+			end
+			table.insert(lines, 'Hand item: ' .. (hand or 'none (equip sword)'))
+			local targets = getTargets(64)
+			table.insert(lines, 'Targets in 64 studs: ' .. tostring(#targets))
+			if targets[1] then
+				table.insert(lines, ('Nearest: %s @ %.1f'):format(targets[1].name, targets[1].dist))
+			end
+			local tagged = #CollectionService:GetTagged('entity')
+			table.insert(lines, 'CS entity tags: ' .. tostring(tagged))
+			return table.concat(lines, '\n')
 		end
 
 		local function ensureKnit(featureLabel)
@@ -393,6 +658,8 @@ return {
 			apiRef.log(msg)
 			if type(apiRef.safeNotify) == 'function' then
 				apiRef.safeNotify(apiRef.brand, msg, 5, 'alert')
+			elseif type(apiRef.notify) == 'function' then
+				apiRef.notify(apiRef.brand, msg, 5, 'alert')
 			else
 				apiRef.log(msg)
 			end
@@ -406,16 +673,19 @@ return {
 			knit = knit,
 			ensureKnit = ensureKnit,
 			swordController = swordController,
+			blockBreakController = blockBreakController,
 			blockPlacer = blockPlacer,
 			entityUtil = entityUtil,
 			combatConstants = tryCombatConstants,
 			sprintConstants = trySprintConstants,
 			getTargets = getTargets,
 			nearestTarget = nearestTarget,
-			nearestHostile = nearestHostile,
+			nearestHostile = nearestTarget,
 			sampleKeyForInstance = sampleKeyForInstance,
 			swingAt = swingAt,
 			swingFallback = swingFallback,
+			breakNearestBlock = breakNearestBlock,
+			diagnose = diagnose,
 			failEnable = failEnable,
 			invalidateKnit = function()
 				knitCache = nil

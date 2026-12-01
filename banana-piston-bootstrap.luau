@@ -24,7 +24,7 @@ local DUMP_ROOT = BANANA_ROOT .. '/dumps'
 local BRAND_TAG = 'BANANA'
 local BRAND_NOTIFY = 'Banana Client'
 local PROFILE_NAME = 'banana'
-local BANANA_BOOTSTRAP_VERSION = 'banana-2.3.2'
+local BANANA_BOOTSTRAP_VERSION = 'banana-2.4.0'
 
 local LIB_MODULE = '00_bedwars_lib.luau'
 
@@ -33,12 +33,16 @@ local STARTER_MODULES = {
 	'script_dumper.luau',
 	'keybinds.luau',
 	'killaura.luau',
+	'miner_aura.luau',
 	'backtrack.luau',
 	'hitdelay.luau',
 	'reach.luau',
 	'speed.luau',
+	'fly.luau',
+	'anti_void.luau',
 	'scaffold.luau',
 	'blink.luau',
+	'visuals.luau',
 	'info.luau',
 }
 

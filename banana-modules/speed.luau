@@ -67,7 +67,9 @@ return {
 			if not enabled then
 				return
 			end
-			conn = RunService.Heartbeat:Connect(apply)
+			conn = RunService.RenderStepped:Connect(function()
+				apply()
+			end)
 		end
 
 		if type(panel.slider) == 'function' then

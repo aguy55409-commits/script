@@ -10,7 +10,6 @@ return {
 			return
 		end
 
-		local Players = game:GetService('Players')
 		local RunService = game:GetService('RunService')
 
 		local constants = bw.combatConstants()
@@ -19,18 +18,24 @@ return {
 		local panel = api.uiModule('Combat', 'Kill Aura', {
 			info = 'Combat',
 			tab = 'Combat',
-			about = 'Auto-attack nearest valid enemy in range.',
+			about = 'Auto-attack nearest valid enemy in range. Toggle alone — keybind is optional hold.',
 			toggled = function() end,
 		})
 		if not panel then
 			return
 		end
 
-		local enabled = false
-		local range = refReach
-		local cps = 12
+		local toggleOn = false
+		local holdActive = false
+		local range = math.max(refReach, 18)
+		local cps = 10
 		local conn = nil
 		local lastSwing = 0
+		local missStreak = 0
+
+		local function isActive()
+			return toggleOn or holdActive
+		end
 
 		local function stop()
 			if conn then
@@ -49,23 +54,26 @@ return {
 
 		local function sync()
 			stop()
-			if not enabled then
+			if not isActive() then
 				return
 			end
 			local ok, err = bw.ensureKnit('Kill Aura')
 			if not ok then
-				enabled = false
+				toggleOn = false
 				bw.failEnable(api, 'Kill Aura', err)
 				return
 			end
 			local sword = bw.swordController()
 			if not sword then
-				enabled = false
-				bw.failEnable(api, 'Kill Aura', 'SwordController missing')
+				toggleOn = false
+				bw.failEnable(api, 'Kill Aura', 'SwordController missing — wait for match')
 				return
 			end
 			local interval = 1 / math.max(cps, 1)
 			conn = RunService.Heartbeat:Connect(function()
+				if not isActive() then
+					return
+				end
 				local now = os.clock()
 				if now - lastSwing < interval then
 					return
@@ -74,16 +82,25 @@ return {
 				if not target then
 					return
 				end
-				lastSwing = now
-				task.spawn(bw.swingAt, target)
+				local hit = bw.swingAt(target)
+				if hit then
+					lastSwing = now
+					missStreak = 0
+				else
+					missStreak += 1
+					if missStreak >= 3 then
+						lastSwing = now
+						missStreak = 0
+					end
+				end
 			end)
 		end
 
 		if type(panel.slider) == 'function' then
 			panel:slider('Range', {
 				label = 'Studs',
-				min = 6,
-				max = 28,
+				min = 8,
+				max = 32,
 				default = math.floor(range + 0.5),
 				changed = function(val)
 					range = val
@@ -92,7 +109,7 @@ return {
 			panel:slider('CPS', {
 				label = 'Swings/s',
 				min = 4,
-				max = 20,
+				max = 16,
 				default = cps,
 				changed = function(val)
 					cps = val
@@ -104,10 +121,10 @@ return {
 		if type(panel.toggle) == 'function' then
 			panel:toggle('Enabled', {
 				toggled = function(on)
-					enabled = on
+					toggleOn = on
 					if on then
 						sync()
-					else
+					elseif not holdActive then
 						stop()
 					end
 				end,
@@ -123,8 +140,15 @@ return {
 						return
 					end
 					local target = bw.nearestTarget(effectiveRange())
-					bw.swingAt(target)
-					api.notify(api.brand, target and ('Swing at ' .. target.name) or 'Swing (no target)', 2, 'info')
+					local hit = bw.swingAt(target)
+					local msg = target and ('Swing → ' .. target.name .. (hit and ' ✓' or ' (blocked)')) or 'Swing — no target in range'
+					api.safeNotify(api.brand, msg, 3, hit and 'success' or 'info')
+				end,
+			})
+			panel:button('Diagnose', {
+				about = 'Knit, sword, entities, target count',
+				clicked = function()
+					api.safeNotify(api.brand, bw.diagnose(), 12, 'info')
 				end,
 			})
 		end
@@ -132,15 +156,17 @@ return {
 		local keybinds = api.state.keybinds
 		if keybinds and type(keybinds.register) == 'function' then
 			keybinds.register('combat.killaura', {
-				label = 'Kill aura hold',
+				label = 'Kill aura (hold)',
 				hold = true,
 				onDown = function()
-					enabled = true
+					holdActive = true
 					sync()
 				end,
 				onUp = function()
-					enabled = false
-					stop()
+					holdActive = false
+					if not toggleOn then
+						stop()
+					end
 				end,
 			})
 		end
