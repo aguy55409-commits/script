@@ -42,7 +42,7 @@ local STARTER_MODULES = {
 	'info.luau',
 }
 
-local DEPRECATED_MODULES = {
+local STALE_MODULE_FILES = {
 	'combat.luau',
 	'movement.luau',
 }
@@ -367,15 +367,21 @@ local function syncStarterModules()
 		return
 	end
 	local delfileFn = envFn('delfile', 'deletefile')
-	for _, fileName in DEPRECATED_MODULES do
+	for _, fileName in STALE_MODULE_FILES do
 		local dest = MODULE_DIR .. '/' .. fileName
 		if type(delfileFn) == 'function' and type(isfileFn) == 'function' and isfileFn(dest) then
 			pcall(delfileFn, dest)
-			log('removed deprecated module: ' .. fileName)
+			log('removed stale module: ' .. fileName)
 		end
-		local staged = MODULE_STAGING .. '/' .. fileName
-		if type(delfileFn) == 'function' and type(isfileFn) == 'function' and isfileFn(staged) then
-			pcall(delfileFn, staged)
+		for _, staged in ipairs({
+			MODULE_STAGING .. '/' .. fileName,
+			'banana-modules/' .. fileName,
+			BANANA_ROOT .. '/' .. fileName,
+		}) do
+			if type(delfileFn) == 'function' and type(isfileFn) == 'function' and isfileFn(staged) then
+				pcall(delfileFn, staged)
+				log('removed stale module copy: ' .. staged)
+			end
 		end
 	end
 
@@ -401,6 +407,16 @@ local function syncStarterModules()
 end
 
 local function listModuleFiles()
+	local staleSet = {}
+	for _, name in STALE_MODULE_FILES do
+		staleSet[name:lower()] = true
+	end
+
+	local function isStalePath(path)
+		local base = tostring(path):gsub('\\', '/'):match('([^/]+)$') or ''
+		return staleSet[base:lower()] == true
+	end
+
 	local listfilesFn = envFn('listfiles')
 	local files = {}
 	if type(listfilesFn) == 'function' then
@@ -408,7 +424,7 @@ local function listModuleFiles()
 		if ok and type(listed) == 'table' then
 			for _, path in listed do
 				local norm = tostring(path):gsub('\\', '/')
-				if norm:match('%.luau$') or norm:match('%.lua$') then
+				if (norm:match('%.luau$') or norm:match('%.lua$')) and not isStalePath(norm) then
 					table.insert(files, norm)
 				end
 			end
@@ -435,6 +451,19 @@ local function listModuleFiles()
 	return files
 end
 
+local function deliverNotify(slinky, title, text, duration, ntype)
+	title = title or BRAND_NOTIFY
+	if type(slinky) == 'table' and type(slinky.notify) == 'function' then
+		local ok = pcall(function()
+			slinky:notify(title, text, duration, ntype)
+		end)
+		if ok then
+			return
+		end
+	end
+	log(title .. ': ' .. tostring(text))
+end
+
 local function createBananaApi(slinky)
 	local bananaState = shared.Banana or {}
 	shared.Banana = bananaState
@@ -455,7 +484,10 @@ local function createBananaApi(slinky)
 		fsReady = fsReady,
 		ensureFolder = ensureFolderRecursive,
 		notify = function(title, text, duration, ntype)
-			slinkyNotify(slinky, title or BRAND_NOTIFY, text, duration, ntype)
+			deliverNotify(slinky, title, text, duration, ntype)
+		end,
+		safeNotify = function(title, text, duration, ntype)
+			deliverNotify(slinky, title, text, duration, ntype)
 		end,
 		category = function(name)
 			local cats = slinky.categories
@@ -608,13 +640,7 @@ local function applyBranding(slinky)
 end
 
 local function slinkyNotify(slinky, title, text, duration, ntype)
-	if type(slinky) ~= 'table' or type(slinky.notify) ~= 'function' then
-		log((title or BRAND_NOTIFY) .. ': ' .. tostring(text))
-		return
-	end
-	pcall(function()
-		slinky:notify(title, text, duration, ntype)
-	end)
+	deliverNotify(slinky, title, text, duration, ntype)
 end
 
 local function bootUi()

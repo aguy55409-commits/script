@@ -391,7 +391,11 @@ return {
 		local function failEnable(apiRef, feature, err)
 			local msg = ('%s: %s'):format(feature, tostring(err or 'unknown error'))
 			apiRef.log(msg)
-			apiRef.notify(apiRef.brand, msg, 5, 'alert')
+			if type(apiRef.safeNotify) == 'function' then
+				apiRef.safeNotify(apiRef.brand, msg, 5, 'alert')
+			else
+				apiRef.log(msg)
+			end
 		end
 
 		api.state.bedwars = {
