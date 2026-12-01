@@ -2,6 +2,20 @@
 
 For **your** Roblox game. Run in-game with Potassium.
 
+## Pistonware UI — custom bootstrap (`pistonware-custom-bootstrap.luau`)
+
+Reuses **Pistonware's** `guilibrary.lua` + `main.lua` (their look and module loader) without the broken monolithic `pistonware-loader-dev.luau`. Skips the Luarmor key gate, prefetches GitHub essentials, and loads BedWars from GitLab.
+
+**One-liner (public script repo):**
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/aguy55409-commits/script/main/pistonware-custom-bootstrap.luau", true))()
+```
+
+**Potassium workspace:** copy upstream `pistonware/` from `AppData/Local/Potassium/workspace/pistonware` (at least `guilibrary.lua`, `assets/`, profiles) so the UI does not re-download ~2MB on every inject. Bootstrap can still fetch `main.lua`, `universal.lua`, and place adapters from GitHub when missing.
+
+**Still upstream:** `guilibrary.lua`, game adapters, `universal.lua`, GitLab `bedwars.lua` payload (LuaArmor inside the payload; bypassed via hooks).
+
 ## Cobalt Redux — combat module (`cobalt-redux.luau`)
 
 Legit aimbot, rage orbit, ESP, triggerbot. Menu: **RightShift** / **Insert**.
