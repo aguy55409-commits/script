@@ -24,14 +24,27 @@ local DUMP_ROOT = BANANA_ROOT .. '/dumps'
 local BRAND_TAG = 'BANANA'
 local BRAND_NOTIFY = 'Banana Client'
 local PROFILE_NAME = 'banana'
-local BANANA_BOOTSTRAP_VERSION = 'banana-2.3.0'
+local BANANA_BOOTSTRAP_VERSION = 'banana-2.3.1'
+
+local LIB_MODULE = '00_bedwars_lib.luau'
 
 local STARTER_MODULES = {
+	LIB_MODULE,
 	'script_dumper.luau',
 	'keybinds.luau',
-	'movement.luau',
-	'combat.luau',
+	'killaura.luau',
+	'backtrack.luau',
+	'hitdelay.luau',
+	'reach.luau',
+	'speed.luau',
+	'scaffold.luau',
+	'blink.luau',
 	'info.luau',
+}
+
+local DEPRECATED_MODULES = {
+	'combat.luau',
+	'movement.luau',
 }
 
 local BLOCKED_URL_FRAGMENTS = {
@@ -353,6 +366,19 @@ local function syncStarterModules()
 	if type(isfileFn) ~= 'function' or type(writefileFn) ~= 'function' then
 		return
 	end
+	local delfileFn = envFn('delfile', 'deletefile')
+	for _, fileName in DEPRECATED_MODULES do
+		local dest = MODULE_DIR .. '/' .. fileName
+		if type(delfileFn) == 'function' and type(isfileFn) == 'function' and isfileFn(dest) then
+			pcall(delfileFn, dest)
+			log('removed deprecated module: ' .. fileName)
+		end
+		local staged = MODULE_STAGING .. '/' .. fileName
+		if type(delfileFn) == 'function' and type(isfileFn) == 'function' and isfileFn(staged) then
+			pcall(delfileFn, staged)
+		end
+	end
+
 	for _, fileName in STARTER_MODULES do
 		local dest = MODULE_DIR .. '/' .. fileName
 		local body = fetchStarterSource(fileName)
@@ -393,7 +419,19 @@ local function listModuleFiles()
 			table.insert(files, MODULE_DIR .. '/' .. fileName)
 		end
 	end
-	table.sort(files)
+	table.sort(files, function(a, b)
+		local function base(p)
+			return tostring(p):gsub('\\', '/'):match('([^/]+)$') or p
+		end
+		local ab, bb = base(a), base(b)
+		if ab == LIB_MODULE then
+			return true
+		end
+		if bb == LIB_MODULE then
+			return false
+		end
+		return a < b
+	end)
 	return files
 end
 
