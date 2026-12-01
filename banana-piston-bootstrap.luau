@@ -1,23 +1,158 @@
---[[ Banana Client — Pistonware UI shell + game script dumper (Potassium / readfile + writefile)
-Inject (main — GitHub CDN may lag a few minutes):
+--[[ Banana Client — guilibrary UI shell + script dumper (Potassium / readfile + writefile)
+No upstream main.lua, Luarmor, or key gate — local guilibrary.lua + assets/ only.
+
+Inject:
   loadstring(game:HttpGet('https://raw.githubusercontent.com/aguy55409-commits/script/main/banana-piston-bootstrap.luau', true))()
-Inject (pinned 0d9f652 — bypass main CDN lag):
-  loadstring(game:HttpGet('https://raw.githubusercontent.com/aguy55409-commits/script/0d9f652/banana-piston-bootstrap.luau', true))()
 
-Potassium: execute banana-piston-bootstrap.luau from workspace script folder.
+Alias file: banana-bootstrap.luau (loads this script from workspace).
 
-Requires pistonware/guilibrary.lua + pistonware/assets/ in executor workspace.
-Dump output: pistonware/dumps/<PlaceId>/run_<utc>/...
+Potassium: execute from workspace/script/ or workspace root.
+
+Requires: pistonware/guilibrary.lua + pistonware/assets/ (folder name is legacy path only).
+Dumps: pistonware/dumps/<PlaceId>/run_<utc>/...
 ]]
 
 local GUI_PATH = 'pistonware/guilibrary.lua'
 local DUMP_ROOT = 'pistonware/dumps'
 local BRAND_TAG = 'BANANA'
 local BRAND_NOTIFY = 'Banana Client'
-local BANANA_BOOTSTRAP_VERSION = '8189ce1-fix3'
+local PROFILE_NAME = 'banana'
+local BANANA_BOOTSTRAP_VERSION = 'banana-2.0.0'
+
+local BLOCKED_URL_FRAGMENTS = {
+	'luarmor',
+	'luaarmor',
+	'sdkapi-public',
+	'themagicpiston/pistonware',
+	'gitlab.com/pistonware',
+	'ads.luarmor.net',
+	'api.github.com/repos/themagicpiston',
+	'pistonwarekey',
+	'pistonware_release',
+}
 
 local function log(msg)
-	warn('[banana-piston] ' .. tostring(msg))
+	warn('[banana] ' .. tostring(msg))
+end
+
+local function isBlockedUpstreamUrl(url)
+	local u = tostring(url or ''):lower()
+	for _, frag in BLOCKED_URL_FRAGMENTS do
+		if u:find(frag, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function installBananaSharedFlags()
+	rawset(shared, 'BananaClient', true)
+	rawset(shared, 'PistonwareDeveloper', true)
+	rawset(shared, 'PistonwareDevSkipKey', true)
+	rawset(shared, 'PistonwareBootFailed', true)
+	for _, key in ipairs({
+		'PistonwareAuthenticated',
+		'PistonwareKey',
+		'PistonwareKeyExpire',
+		'PistonwareKeyPrompt',
+		'PistonwareLoaderBoot',
+		'PistonwareRelease',
+		'PistonwareSyncResult',
+	}) do
+		rawset(shared, key, nil)
+	end
+end
+
+local function installNetworkGuards()
+	local function httpGet(url, nocache)
+		if isBlockedUpstreamUrl(url) then
+			log('blocked HttpGet: ' .. tostring(url):sub(1, 96))
+			return ''
+		end
+		return game:HttpGet(url, nocache == true)
+	end
+
+	shared.PistonwareDevHttpGet = function(url, nocache)
+		return httpGet(url, nocache)
+	end
+	shared.PistonwareDevProtectedHttpGet = shared.PistonwareDevHttpGet
+
+	shared.PistonwareDevRequest = function(options)
+		local url = type(options) == 'table' and options.Url or ''
+		if isBlockedUpstreamUrl(url) then
+			log('blocked request: ' .. tostring(url):sub(1, 96))
+			return { StatusCode = 403, Body = '{"message":"blocked by Banana Client"}', Success = false }
+		end
+		local req = envFn('request') or envFn('http_request')
+		if type(req) ~= 'function' then
+			local gok, g = pcall(getgenv)
+			if gok and type(g) == 'table' and type(g.request) == 'function' then
+				req = g.request
+			end
+		end
+		if type(req) == 'function' then
+			local ok, res = pcall(req, options)
+			if ok then return res end
+		end
+		return { StatusCode = 0, Body = '', Success = false }
+	end
+
+	shared.PistonwareDevLoadSource = function(relPath)
+		local path = tostring(relPath or ''):gsub('^pistonware/', 'pistonware/')
+		if path:sub(1, 11) ~= 'pistonware/' then
+			path = 'pistonware/' .. path
+		end
+		local isfileFn, readfileFn = envFn('isfile'), envFn('readfile')
+		if type(isfileFn) == 'function' and type(readfileFn) == 'function' and isfileFn(path) then
+			return readfileFn(path)
+		end
+		return nil
+	end
+end
+
+local function installWriteGuards()
+	local writeFn = envFn('writefile')
+	if type(writeFn) ~= 'function' then
+		return
+	end
+
+	local function shouldBlockWrite(path)
+		local p = tostring(path):gsub('\\', '/'):lower()
+		if p:find('pistonwarekey', 1, true) or p:find('pistonware_release', 1, true) then
+			return true
+		end
+		if p:find('pistonware/profiles/', 1, true) then
+			return true
+		end
+		if p:find('pistonware/errors/', 1, true) then
+			return true
+		end
+		if p:find('pistonware/exports/', 1, true) then
+			return true
+		end
+		if p:find('pistonware_loader', 1, true) then
+			return true
+		end
+		return false
+	end
+
+	local function guardedWrite(path, content)
+		if shouldBlockWrite(path) then
+			log('blocked writefile: ' .. tostring(path))
+			return
+		end
+		return writeFn(path, content)
+	end
+
+	pcall(function()
+		_G.writefile = guardedWrite
+	end)
+	pcall(function()
+		local gok, g = pcall(getgenv)
+		if gok and type(g) == 'table' then
+			rawset(g, 'writefile', guardedWrite)
+		end
+	end)
 end
 
 local function compile()
@@ -129,6 +264,25 @@ end
 
 local function pickNilInstances()
 	return envFn('getnilinstances', 'GetNilInstances')
+end
+
+local function serviceRoots()
+	local list = {}
+	local function add(label, getter)
+		local ok, inst = pcall(getter)
+		if ok and inst then
+			table.insert(list, { label = label, inst = inst })
+		end
+	end
+	add('ReplicatedStorage', function() return game:GetService('ReplicatedStorage') end)
+	add('ReplicatedFirst', function() return game:GetService('ReplicatedFirst') end)
+	add('ServerScriptService', function() return game:GetService('ServerScriptService') end)
+	add('ServerStorage', function() return game:GetService('ServerStorage') end)
+	add('StarterGui', function() return game:GetService('StarterGui') end)
+	add('StarterPlayer', function() return game:GetService('StarterPlayer') end)
+	add('Workspace', function() return workspace end)
+	add('Lighting', function() return game:GetService('Lighting') end)
+	return list
 end
 
 local function readSource(inst, decompile, getbc)
@@ -391,51 +545,37 @@ local function dumpDescendants(root, rootName, base, stats, seen, decompile, get
 	return count
 end
 
-local function serviceRoots()
-	local list = {}
-	local function add(label, getter)
-		local ok, inst = pcall(getter)
-		if ok and inst then
-			table.insert(list, { label = label, inst = inst })
-		end
-	end
-	add('ReplicatedStorage', function() return game:GetService('ReplicatedStorage') end)
-	add('ReplicatedFirst', function() return game:GetService('ReplicatedFirst') end)
-	add('ServerScriptService', function() return game:GetService('ServerScriptService') end)
-	add('ServerStorage', function() return game:GetService('ServerStorage') end)
-	add('StarterGui', function() return game:GetService('StarterGui') end)
-	add('StarterPlayer', function() return game:GetService('StarterPlayer') end)
-	add('Workspace', function() return workspace end)
-	add('Lighting', function() return game:GetService('Lighting') end)
-	return list
-end
-
 local function applyBranding(slinky)
 	if type(slinky) ~= 'table' or type(slinky.notify) ~= 'function' then return end
 	local rawNotify = slinky.notify
 	function slinky:notify(title, text, duration, ntype)
 		local plain = tostring(title or '')
-		if plain == 'Pistonware' or plain:lower() == 'slinky' then
-			title = BRAND_NOTIFY
+		local body = tostring(text or '')
+		if plain:find('Pistonware', 1, true) or plain:lower() == 'slinky' then
+			plain = BRAND_NOTIFY
 		end
-		return rawNotify(self, title, text, duration, ntype)
+		if plain:find('<', 1, true) or #plain > 18 then
+			body = plain .. (body ~= '' and ('  ' .. body) or '')
+		elseif plain ~= '' and plain ~= BRAND_TAG and plain ~= BRAND_NOTIFY then
+			body = plain .. (body ~= '' and (' — ' .. body) or '')
+		end
+		return rawNotify(self, BRAND_TAG, body, duration, ntype)
 	end
 
 	local function patchWatermark(root)
 		if not root then return false end
 		local touched = false
-		for _, node in root:GetDescendants() do
-			if node.Name == 'Watermark' and node:IsA('GuiObject') then
-				for _, d in node:GetDescendants() do
-					if d:IsA('TextLabel') and d.Text == 'PISTONWARE' then
-						d.Text = BRAND_TAG
-						touched = true
-					end
-					if d.Name == 'Logo' and d:IsA('ImageLabel') then
-						d.Visible = false
-						touched = true
-					end
+		for _, d in root:GetDescendants() do
+			if d:IsA('TextLabel') or d:IsA('TextButton') then
+				local t = d.Text
+				if t == 'PISTONWARE' or t == 'Pistonware' then
+					d.Text = BRAND_TAG
+					touched = true
 				end
+			end
+			if (d.Name == 'Logo' or d.Name == 'pistonround' or d.Name == 'pistonsquare') and d:IsA('ImageLabel') then
+				d.Visible = false
+				touched = true
 			end
 		end
 		return touched
@@ -629,7 +769,7 @@ local function registerDumperUi(slinky)
 	local mod = utility:module('Banana Tools', {
 		info = 'Script dumper',
 		tab = 'Utility',
-		about = 'Dumps client-visible scripts into pistonware/dumps/<PlaceId>/',
+		about = 'Dumps client-visible scripts into workspace dumps folder (pistonware/dumps/<PlaceId>/)',
 		toggled = function() end,
 	})
 	if not (mod and type(mod.button) == 'function') then
@@ -667,6 +807,10 @@ local function registerDumperUi(slinky)
 end
 
 local function bootUi()
+	installBananaSharedFlags()
+	installNetworkGuards()
+	installWriteGuards()
+
 	local isfileFn = envFn('isfile')
 	local readfileFn = envFn('readfile')
 	if type(isfileFn) ~= 'function' or type(readfileFn) ~= 'function' then
@@ -676,9 +820,8 @@ local function bootUi()
 		error('Executor missing: ' .. table.concat(missing, ', '), 0)
 	end
 	if not isfileFn(GUI_PATH) then
-		error('missing ' .. GUI_PATH .. ' — sync Potassium workspace/pistonware', 0)
+		error('missing ' .. GUI_PATH .. ' — copy guilibrary.lua + assets/ into Potassium workspace/pistonware', 0)
 	end
-	rawset(shared, 'PistonwareDeveloper', true)
 
 	local loadFn = compile()
 	if not loadFn then error('loadstring unavailable', 0) end
@@ -699,13 +842,13 @@ local function bootUi()
 
 	registerDumperUi(slinky)
 
-	pcall(function() slinky:load(true, 'default') end)
+	pcall(function() slinky:load(true, PROFILE_NAME) end)
 	pcall(function() slinky:ensureMenuButton() end)
 
 	slinkyNotify(
 		slinky,
 		BRAND_NOTIFY,
-		'Banana shell v' .. BANANA_BOOTSTRAP_VERSION .. ' — Utility → Banana Tools → Dump',
+		'Banana Client v' .. BANANA_BOOTSTRAP_VERSION .. ' — Utility → Banana Tools → Dump',
 		8,
 		'success'
 	)

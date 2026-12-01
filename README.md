@@ -2,6 +2,22 @@
 
 For **your** Roblox game. Run in-game with Potassium.
 
+## Banana Client — UI shell + dumper (`banana-piston-bootstrap.luau`)
+
+**Banana Client** uses the **guilibrary** menu only (local `pistonware/guilibrary.lua` + `assets/`). It does **not** load upstream `main.lua`, Luarmor, or key flows. Profile writes and upstream GitHub/Luarmor HTTP are blocked; watermark/notifications show **BANANA**.
+
+**Inject (public repo):**
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/aguy55409-commits/script/main/banana-piston-bootstrap.luau", true))()
+```
+
+**Potassium workspace:** keep `guilibrary.lua`, `assets/`, and optional empty `profiles/` under `workspace/pistonware/`. Run `script/banana-piston-bootstrap.luau` or the alias `banana-bootstrap.luau`. Dumps go to `pistonware/dumps/<PlaceId>/`.
+
+Legacy filename `banana-piston-bootstrap.luau` is kept for pinned GitHub URLs; `banana-bootstrap.luau` is the short workspace alias.
+
+---
+
 ## Pistonware UI — custom bootstrap (`pistonware-custom-bootstrap.luau`)
 
 Reuses **Pistonware's** `guilibrary.lua` + `main.lua` (their look and module loader) without the broken monolithic `pistonware-loader-dev.luau`. Skips the Luarmor key gate, prefetches GitHub essentials, and loads BedWars from GitLab.
