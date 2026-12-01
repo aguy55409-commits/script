@@ -2,19 +2,32 @@
 
 For **your** Roblox game. Run in-game with Potassium.
 
-## Banana Client — UI shell + dumper (`banana-piston-bootstrap.luau`)
+## Banana Client — UI shell + modules (`banana-piston-bootstrap.luau`)
 
-**Banana Client** uses the **guilibrary** menu only (local `pistonware/guilibrary.lua` + `assets/`). It does **not** load upstream `main.lua`, Luarmor, or key flows. Profile writes and upstream GitHub/Luarmor HTTP are blocked; watermark/notifications show **BANANA**.
+**Banana Client** uses **guilibrary** only (`pistonware/guilibrary.lua` + `assets/` — legacy path). No upstream `main.lua`, Luarmor, or key flows. Custom behavior lives in **`banana/modules/*.luau`**.
 
-**Inject (public repo):**
+**Inject:**
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/aguy55409-commits/script/main/banana-piston-bootstrap.luau", true))()
 ```
 
-**Potassium workspace:** keep `guilibrary.lua`, `assets/`, and optional empty `profiles/` under `workspace/pistonware/`. Run `script/banana-piston-bootstrap.luau` or the alias `banana-bootstrap.luau`. Dumps go to `pistonware/dumps/<PlaceId>/`.
+**Layout:** `banana/modules/` (modules), `banana/dumps/<PlaceId>/run_<utc>/` (dumper output), `pistonware/guilibrary.lua` + `assets/`. Starters in repo `banana-modules/` sync to `banana/modules/` on first boot if missing.
 
-Legacy filename `banana-piston-bootstrap.luau` is kept for pinned GitHub URLs; `banana-bootstrap.luau` is the short workspace alias.
+**Add a module** — create `banana/modules/my_mod.luau`:
+
+```lua
+return {
+  name = "My Mod",
+  category = "Utility",
+  onLoad = function(slinky, api)
+    local p = api.uiModule("Utility", "Banana Tools", { tab = "Utility", toggled = function() end })
+    p:button("Run", { clicked = function() api.notify(api.brand, "hi", 3) end })
+  end,
+}
+```
+
+`BANANA_BOOTSTRAP_VERSION` in bootstrap (e.g. `banana-2.1.0`). Workspace: `script/banana-piston-bootstrap.luau` or `banana-bootstrap.luau` alias.
 
 ---
 
