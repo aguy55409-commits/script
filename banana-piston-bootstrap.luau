@@ -24,10 +24,11 @@ local DUMP_ROOT = BANANA_ROOT .. '/dumps'
 local BRAND_TAG = 'BANANA'
 local BRAND_NOTIFY = 'Banana Client'
 local PROFILE_NAME = 'banana'
-local BANANA_BOOTSTRAP_VERSION = 'banana-2.2.0'
+local BANANA_BOOTSTRAP_VERSION = 'banana-2.3.0'
 
 local STARTER_MODULES = {
 	'script_dumper.luau',
+	'keybinds.luau',
 	'movement.luau',
 	'combat.luau',
 	'info.luau',
@@ -86,13 +87,83 @@ local function compile()
 	return nil
 end
 
+local function installKeybindRegistry(bananaState)
+	local bindings = {}
+	local holds = {}
+
+	local function notifyChange()
+		if type(bananaState.keybinds.onChange) == 'function' then
+			pcall(bananaState.keybinds.onChange)
+		end
+	end
+
+	bananaState.keybinds = {
+		bindings = bindings,
+		register = function(id, opts)
+			if type(id) ~= 'string' or type(opts) ~= 'table' then
+				return
+			end
+			bindings[id] = {
+				id = id,
+				label = opts.label or id,
+				hold = opts.hold == true,
+				onPress = opts.onPress,
+				onDown = opts.onDown,
+				onUp = opts.onUp,
+				bind = bindings[id] and bindings[id].bind or nil,
+			}
+			notifyChange()
+		end,
+		bind = function(id, keyCode)
+			local entry = bindings[id]
+			if not entry or typeof(keyCode) ~= 'EnumItem' then
+				return
+			end
+			entry.bind = { key = keyCode, hold = entry.hold }
+			notifyChange()
+		end,
+		unbind = function(id)
+			local entry = bindings[id]
+			if entry then
+				entry.bind = nil
+			end
+			holds[id] = nil
+			notifyChange()
+		end,
+		handleInput = function(keyCode, phase)
+			for id, entry in bindings do
+				local b = entry.bind
+				if b and b.key == keyCode then
+					if phase == 'began' then
+						if entry.hold then
+							holds[id] = true
+							if type(entry.onDown) == 'function' then
+								pcall(entry.onDown)
+							end
+						elseif type(entry.onPress) == 'function' then
+							pcall(entry.onPress)
+						end
+					elseif phase == 'ended' and entry.hold and holds[id] then
+						holds[id] = nil
+						if type(entry.onUp) == 'function' then
+							pcall(entry.onUp)
+						end
+					end
+				end
+			end
+		end,
+	}
+end
+
 local function installBananaSharedFlags()
 	rawset(shared, 'BananaClient', true)
-	rawset(shared, 'Banana', {
+	local bananaSeed = {
 		version = BANANA_BOOTSTRAP_VERSION,
 		modules = {},
 		dumpRoot = DUMP_ROOT,
-	})
+	}
+	installKeybindRegistry(bananaSeed)
+	rawset(shared, 'Banana', bananaSeed)
 	rawset(shared, 'PistonwareDeveloper', true)
 	rawset(shared, 'PistonwareDevSkipKey', true)
 	rawset(shared, 'PistonwareBootFailed', true)
@@ -278,21 +349,26 @@ local function syncStarterModules()
 	end
 	ensureFolderRecursive(BANANA_ROOT)
 	ensureFolderRecursive(MODULE_DIR)
-	local isfileFn, writefileFn = envFn('isfile'), envFn('writefile')
+	local isfileFn, writefileFn, readfileFn = envFn('isfile'), envFn('writefile'), envFn('readfile')
 	if type(isfileFn) ~= 'function' or type(writefileFn) ~= 'function' then
 		return
 	end
 	for _, fileName in STARTER_MODULES do
 		local dest = MODULE_DIR .. '/' .. fileName
-		if not isfileFn(dest) then
-			local body = fetchStarterSource(fileName)
-			if type(body) == 'string' and body ~= '' then
+		local body = fetchStarterSource(fileName)
+		if type(body) ~= 'string' or body == '' then
+			log('missing starter module source: ' .. fileName)
+		else
+			local writeIt = not isfileFn(dest)
+			if not writeIt and type(readfileFn) == 'function' then
+				local ok, existing = pcall(readfileFn, dest)
+				writeIt = not ok or existing ~= body
+			end
+			if writeIt then
 				local wok, werr = pcall(writefileFn, dest, body)
 				if not wok then
 					log('module write failed: ' .. fileName .. ' ' .. tostring(werr))
 				end
-			else
-				log('missing starter module source: ' .. fileName)
 			end
 		end
 	end
@@ -327,6 +403,9 @@ local function createBananaApi(slinky)
 	bananaState.version = BANANA_BOOTSTRAP_VERSION
 	bananaState.modules = bananaState.modules or {}
 	bananaState.dumpRoot = DUMP_ROOT
+	if type(bananaState.keybinds) ~= 'table' or type(bananaState.keybinds.register) ~= 'function' then
+		installKeybindRegistry(bananaState)
+	end
 	return {
 		brand = BRAND_NOTIFY,
 		tag = BRAND_TAG,
@@ -395,6 +474,37 @@ local function loadBananaModules(slinky)
 	return loaded
 end
 
+--[[ Hide Profiles tab GitHub sync row (SyncProfiles / Load Blatant|Legit) without breaking the list. ]]
+local function hideProfileSyncUi(root)
+	if not root then
+		return false
+	end
+	local touched = false
+	for _, d in root:GetDescendants() do
+		if d.Name == 'SyncRow' or d.Name == 'SyncProfiles' then
+			d.Visible = false
+			if d:IsA('GuiObject') then
+				d.Active = false
+			end
+			touched = true
+		end
+		if d:IsA('TextButton') then
+			local t = d.Text
+			if t == 'Sync profiles from GitHub'
+				or t == 'Load Blatant'
+				or t == 'Load Legit'
+				or t:find('Syncing', 1, true)
+				or t:find('Synced, choose', 1, true)
+			then
+				d.Visible = false
+				d.Active = false
+				touched = true
+			end
+		end
+	end
+	return touched
+end
+
 local function applyBranding(slinky)
 	if type(slinky) ~= 'table' or type(slinky.notify) ~= 'function' then return end
 	local rawNotify = slinky.notify
@@ -434,8 +544,14 @@ local function applyBranding(slinky)
 	task.spawn(function()
 		for _ = 1, 160 do
 			local gui = slinky.gui
-			if gui and patchWatermark(gui) then break end
-			if slinky.holder and patchWatermark(slinky.holder) then break end
+			if gui then
+				patchWatermark(gui)
+				hideProfileSyncUi(gui)
+			end
+			if slinky.holder then
+				patchWatermark(slinky.holder)
+				hideProfileSyncUi(slinky.holder)
+			end
 			task.wait(0.25)
 		end
 	end)
@@ -444,7 +560,10 @@ local function applyBranding(slinky)
 	if type(rawUpdate) == 'function' then
 		function slinky:updateOverlay(...)
 			local ret = rawUpdate(self, ...)
-			if self.gui then patchWatermark(self.gui) end
+			if self.gui then
+				patchWatermark(self.gui)
+				hideProfileSyncUi(self.gui)
+			end
 			return ret
 		end
 	end
