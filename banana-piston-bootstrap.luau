@@ -155,8 +155,13 @@ local function installNetworkGuards()
 end
 
 local function installWriteGuards()
+	if type(envFn) ~= 'function' then
+		log('installWriteGuards skipped (envFn missing)')
+		return
+	end
 	local writeFn = envFn('writefile')
 	if type(writeFn) ~= 'function' then
+		log('writefile not available — profile write guard not installed')
 		return
 	end
 
@@ -470,16 +475,23 @@ local function bootUi()
 		error('Executor missing: ' .. table.concat(missing, ', '), 0)
 	end
 	if not isfileFn(GUI_PATH) then
-		error('missing ' .. GUI_PATH .. ' — copy guilibrary.lua + assets/ into Potassium workspace/pistonware', 0)
+		local guiMsg = 'missing ' .. GUI_PATH .. ' — copy guilibrary.lua + assets/ into Potassium workspace/pistonware'
+		log(guiMsg)
+		error(guiMsg, 0)
 	end
 
 	local loadFn = compile()
-	if not loadFn then error('loadstring unavailable', 0) end
+	if type(loadFn) ~= 'function' then
+		log('loadstring/load unavailable — cannot run guilibrary')
+		error('loadstring unavailable', 0)
+	end
 	local ok, slinky = pcall(function()
 		return loadFn(readfileFn(GUI_PATH), 'guilibrary')()
 	end)
 	if not ok or type(slinky) ~= 'table' then
-		error('guilibrary failed: ' .. tostring(slinky), 0)
+		local libMsg = 'guilibrary failed or did not return slinky: ' .. tostring(slinky)
+		log(libMsg)
+		error(libMsg, 0)
 	end
 
 	applyBranding(slinky)
