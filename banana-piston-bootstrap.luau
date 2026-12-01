@@ -28,29 +28,71 @@ local function compile()
 	return nil
 end
 
+local function envFn(...)
+	for _, name in ipairs({ ... }) do
+		local fn = rawget and rawget(_G, name) or _G[name]
+		if type(fn) == 'function' then return fn, name end
+		local gok, g = pcall(getgenv)
+		if gok and type(g) == 'table' then
+			fn = rawget(g, name)
+			if type(fn) == 'function' then return fn, name end
+		end
+	end
+	return nil
+end
+
+local function fsMissingList()
+	local missing = {}
+	if not envFn('writefile') then table.insert(missing, 'writefile') end
+	if not envFn('isfolder') then table.insert(missing, 'isfolder') end
+	if not envFn('makefolder', 'createfolder') then table.insert(missing, 'makefolder') end
+	return missing
+end
+
 local function fsReady()
-	return type(isfolder) == 'function' and type(makefolder) == 'function' and type(writefile) == 'function'
+	return envFn('writefile') ~= nil
+end
+
+local function folderExists(path)
+	local isfolderFn = envFn('isfolder')
+	if type(isfolderFn) ~= 'function' then return false end
+	local ok, yes = pcall(isfolderFn, path)
+	return ok and yes == true
 end
 
 local function ensureFolderRecursive(path)
-	if not fsReady() then return false end
+	local writeFn = envFn('writefile')
+	if type(writeFn) ~= 'function' then return false, 'writefile missing' end
 	path = tostring(path):gsub('\\', '/'):gsub('/+$', '')
-	if path == '' then return false end
-	if isfolder(path) then return true end
+	if path == '' then return false, 'empty path' end
+	if folderExists(path) then return true end
 	local parent = path:match('^(.*)/[^/]+$')
-	if parent and parent ~= '' and not isfolder(parent) then
-		if not ensureFolderRecursive(parent) then return false end
+	if parent and parent ~= '' and not folderExists(parent) then
+		local pok, perror = ensureFolderRecursive(parent)
+		if not pok then return false, perror end
 	end
-	local ok = pcall(makefolder, path)
-	return ok and isfolder(path)
+	local makefolderFn = envFn('makefolder', 'createfolder')
+	if type(makefolderFn) == 'function' then
+		local ok, err = pcall(makefolderFn, path)
+		if ok and (folderExists(path) or not envFn('isfolder')) then return true end
+		if not ok then return false, 'makefolder: ' .. tostring(err) end
+		return false, 'makefolder failed: ' .. path
+	end
+	-- Potassium / some executors create parents on first writefile
+	local probe = path .. '/.banana_dir_probe'
+	local pok, perr = pcall(writeFn, probe, '')
+	if pok then return true end
+	if not envFn('isfolder') then return true end
+	return false, 'makefolder missing'
 end
 
 local function ensureDumpTree(placeId, runBase)
-	if not fsReady() then return false end
+	if not fsReady() then return false, 'writefile missing' end
 	for _, path in { 'pistonware', 'pistonware/dumps', DUMP_ROOT .. '/' .. tostring(placeId), runBase } do
-		if not ensureFolderRecursive(path) then
-			log('makefolder failed: ' .. path)
-			return false
+		local ok, err = ensureFolderRecursive(path)
+		if not ok then
+			log('makefolder failed: ' .. path .. ' (' .. tostring(err) .. ')')
+			return false, err
 		end
 	end
 	return true
@@ -71,34 +113,19 @@ local function classify(inst)
 end
 
 local function pickDecompiler()
-	local g = (pcall(getgenv) and getgenv()) or {}
-	for _, name in { 'decompile', 'Decompile' } do
-		local fn = g[name] or (rawget and rawget(_G, name))
-		if type(fn) == 'function' then return fn end
-	end
-	if type(decompile) == 'function' then return decompile end
-	return nil
+	return envFn('decompile', 'Decompile')
 end
 
 local function pickBytecode()
-	if type(getscriptbytecode) == 'function' then return getscriptbytecode end
-	local g = (pcall(getgenv) and getgenv()) or {}
-	if type(g.getscriptbytecode) == 'function' then return g.getscriptbytecode end
-	return nil
+	return envFn('getscriptbytecode', 'GetScriptBytecode')
 end
 
 local function pickGetScripts()
-	if type(getscripts) == 'function' then return getscripts end
-	local g = (pcall(getgenv) and getgenv()) or {}
-	if type(g.getscripts) == 'function' then return g.getscripts end
-	return nil
+	return envFn('getscripts', 'GetScripts')
 end
 
 local function pickNilInstances()
-	if type(getnilinstances) == 'function' then return getnilinstances end
-	local g = (pcall(getgenv) and getgenv()) or {}
-	if type(g.getnilinstances) == 'function' then return g.getnilinstances end
-	return nil
+	return envFn('getnilinstances', 'GetNilInstances')
 end
 
 local function readSource(inst, decompile, getbc)
@@ -124,17 +151,23 @@ end
 
 local function ensurePathDirs(base, relDir)
 	if not fsReady() or relDir == '' then return end
+	local makefolderFn = envFn('makefolder', 'createfolder')
 	local dir = base
 	for part in string.gmatch(relDir, '[^/]+') do
 		dir = dir .. '/' .. part
-		if not isfolder(dir) then
-			pcall(makefolder, dir)
+		if not folderExists(dir) then
+			if type(makefolderFn) == 'function' then
+				pcall(makefolderFn, dir)
+			else
+				ensureFolderRecursive(dir)
+			end
 		end
 	end
 end
 
 local function writeDump(base, relPath, body, meta)
-	if type(writefile) ~= 'function' then return false, 'writefile missing' end
+	local writefileFn = envFn('writefile')
+	if type(writefileFn) ~= 'function' then return false, 'writefile missing' end
 	local dirPart = relPath:match('^(.+)/[^/]+$') or ''
 	ensurePathDirs(base, dirPart)
 	local path = base .. '/' .. relPath .. '.luau'
@@ -145,12 +178,12 @@ local function writeDump(base, relPath, body, meta)
 		meta.mode or '?'
 	)
 	if type(body) == 'string' and body ~= '' then
-		local wok, werr = pcall(writefile, path, header .. body)
+		local wok, werr = pcall(writefileFn, path, header .. body)
 		if not wok then return false, 'writefile: ' .. tostring(werr) end
 		return true, path
 	end
 	local metaPath = path .. '.meta.txt'
-	local wok, werr = pcall(writefile, metaPath, header .. 'status=' .. tostring(meta.mode))
+	local wok, werr = pcall(writefileFn, metaPath, header .. 'status=' .. tostring(meta.mode))
 	if not wok then return false, 'writefile: ' .. tostring(werr) end
 	return false, metaPath
 end
@@ -278,6 +311,23 @@ end
 
 local dumpGameScripts
 
+local function formatDumpError(err)
+	local s = tostring(err)
+	if type(dumpGameScripts) ~= 'function' then
+		return 'dumpGameScripts missing (bootstrap load order)'
+	end
+	local missing = fsMissingList()
+	for _, name in ipairs(missing) do
+		if name == 'writefile' or name == 'isfolder' then
+			return 'Executor missing: ' .. table.concat(missing, ', ')
+		end
+	end
+	if s:find('attempt to call a nil value', 1, true) then
+		return 'Executor call failed (nil function) — check Potassium file APIs'
+	end
+	return s
+end
+
 local function registerDumperUi(slinky)
 	local utility = slinky.categories and slinky.categories.Utility
 	if not (utility and type(utility.module) == 'function') then
@@ -299,13 +349,17 @@ local function registerDumperUi(slinky)
 		clicked = function()
 			task.spawn(function()
 				local ok, err = pcall(function()
+					if type(dumpGameScripts) ~= 'function' then
+						error('dumpGameScripts missing (bootstrap load order)', 0)
+					end
 					dumpGameScripts(function(...)
 						slinky:notify(...)
 					end)
 				end)
 				if not ok then
-					log('dump error: ' .. tostring(err))
-					slinky:notify(BRAND_NOTIFY, 'Dump failed: ' .. tostring(err), 12, 'alert')
+					local detail = formatDumpError(err)
+					log('dump error: ' .. detail)
+					slinky:notify(BRAND_NOTIFY, 'Dump failed: ' .. detail, 12, 'alert')
 				end
 			end)
 		end,
@@ -318,17 +372,21 @@ local function registerDumperUi(slinky)
 	return true
 end
 
-local function dumpGameScripts(notify)
+dumpGameScripts = function(notify)
 	local placeId = game.PlaceId
 	local stamp = os.date('!%Y%m%dT%H%M%SZ')
 	local base = ('%s/%s/run_%s'):format(DUMP_ROOT, tostring(placeId), stamp)
 
 	if not fsReady() then
-		if notify then notify(BRAND_NOTIFY, 'Executor missing writefile/isfolder/makefolder', 10, 'alert') end
+		if notify then notify(BRAND_NOTIFY, 'Executor missing: writefile', 10, 'alert') end
 		return nil
 	end
-	if not ensureDumpTree(placeId, base) then
-		if notify then notify(BRAND_NOTIFY, 'Could not create dump folder under pistonware/dumps/', 10, 'alert') end
+	local treeOk, treeErr = ensureDumpTree(placeId, base)
+	if not treeOk then
+		local msg = type(treeErr) == 'string' and treeErr or 'dump folder'
+		if notify then
+			notify(BRAND_NOTIFY, 'Could not create dump folder: ' .. tostring(msg), 10, 'alert')
+		end
 		return nil
 	end
 
@@ -406,7 +464,15 @@ local function dumpGameScripts(notify)
 end
 
 local function bootUi()
-	if not isfile or not readfile or not isfile(GUI_PATH) then
+	local isfileFn = envFn('isfile')
+	local readfileFn = envFn('readfile')
+	if type(isfileFn) ~= 'function' or type(readfileFn) ~= 'function' then
+		local missing = {}
+		if not isfileFn then table.insert(missing, 'isfile') end
+		if not readfileFn then table.insert(missing, 'readfile') end
+		error('Executor missing: ' .. table.concat(missing, ', '), 0)
+	end
+	if not isfileFn(GUI_PATH) then
 		error('missing ' .. GUI_PATH .. ' — sync Potassium workspace/pistonware', 0)
 	end
 	rawset(shared, 'PistonwareDeveloper', true)
@@ -414,7 +480,7 @@ local function bootUi()
 	local loadFn = compile()
 	if not loadFn then error('loadstring unavailable', 0) end
 	local ok, slinky = pcall(function()
-		return loadFn(readfile(GUI_PATH), 'guilibrary')()
+		return loadFn(readfileFn(GUI_PATH), 'guilibrary')()
 	end)
 	if not ok or type(slinky) ~= 'table' then
 		error('guilibrary failed: ' .. tostring(slinky), 0)
