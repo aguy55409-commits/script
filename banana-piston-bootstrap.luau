@@ -1,8 +1,8 @@
 --[[ Banana Client — Pistonware UI shell + game script dumper (Potassium / readfile + writefile)
 Inject (main — GitHub CDN may lag a few minutes):
   loadstring(game:HttpGet('https://raw.githubusercontent.com/aguy55409-commits/script/main/banana-piston-bootstrap.luau', true))()
-Inject (pinned commit — use after pushes to bypass main CDN lag; replace <commit> with latest hash):
-  loadstring(game:HttpGet('https://raw.githubusercontent.com/aguy55409-commits/script/<commit>/banana-piston-bootstrap.luau', true))()
+Inject (pinned 0d9f652 — bypass main CDN lag):
+  loadstring(game:HttpGet('https://raw.githubusercontent.com/aguy55409-commits/script/0d9f652/banana-piston-bootstrap.luau', true))()
 
 Potassium: execute banana-piston-bootstrap.luau from workspace script folder.
 
