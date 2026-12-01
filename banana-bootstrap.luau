@@ -1,6 +1,6 @@
 --[[ Banana Client workspace alias → banana-piston-bootstrap.luau ]]
 
-local BANANA_BOOTSTRAP_VERSION = 'banana-2.1.1'
+local BANANA_BOOTSTRAP_VERSION = 'banana-2.2.0'
 
 local function fn(name)
 	local f = rawget(_G, name)

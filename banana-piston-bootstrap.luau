@@ -24,11 +24,13 @@ local DUMP_ROOT = BANANA_ROOT .. '/dumps'
 local BRAND_TAG = 'BANANA'
 local BRAND_NOTIFY = 'Banana Client'
 local PROFILE_NAME = 'banana'
-local BANANA_BOOTSTRAP_VERSION = 'banana-2.1.1'
+local BANANA_BOOTSTRAP_VERSION = 'banana-2.2.0'
 
 local STARTER_MODULES = {
 	'script_dumper.luau',
-	'example_hello.luau',
+	'movement.luau',
+	'combat.luau',
+	'info.luau',
 }
 
 local BLOCKED_URL_FRAGMENTS = {
@@ -286,9 +288,7 @@ local function syncStarterModules()
 			local body = fetchStarterSource(fileName)
 			if type(body) == 'string' and body ~= '' then
 				local wok, werr = pcall(writefileFn, dest, body)
-				if wok then
-					log('synced module: ' .. fileName)
-				else
+				if not wok then
 					log('module write failed: ' .. fileName .. ' ' .. tostring(werr))
 				end
 			else
@@ -385,7 +385,6 @@ local function loadBananaModules(slinky)
 							category = mod.category,
 							path = path,
 						}
-						log('loaded module: ' .. label)
 					else
 						log('module onLoad failed: ' .. path .. ' — ' .. tostring(lerr))
 					end
