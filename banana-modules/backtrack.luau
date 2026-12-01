@@ -40,12 +40,27 @@ return {
 		end
 
 		local function record()
+			local util = bw.entityUtil()
+			local localEnt = util and (type(util.getLocalPlayerEntity) == 'function' and util:getLocalPlayerEntity() or util:getEntity(Players.LocalPlayer))
+			if not util or not localEnt then
+				return
+			end
+			local instances
+			if type(util.getAliveEnemyEntityInstances) == 'function' then
+				instances = util:getAliveEnemyEntityInstances(localEnt)
+			elseif type(util.getAliveEntityInstances) == 'function' then
+				instances = util:getAliveEntityInstances()
+			else
+				instances = {}
+			end
+
 			local now = os.clock()
-			for _, plr in Players:GetPlayers() do
-				if plr ~= Players.LocalPlayer then
-					local root = plr.Character and plr.Character:FindFirstChild('HumanoidRootPart')
-					if root then
-						local id = plr.UserId
+			for _, inst in ipairs(instances) do
+				local root = inst.PrimaryPart or inst:FindFirstChild('HumanoidRootPart')
+				if root then
+					local ent = util:getEntity(inst)
+					if ent and type(localEnt.canAttack) == 'function' and localEnt:canAttack(ent) == true then
+						local id = bw.sampleKeyForInstance(inst)
 						samples[id] = samples[id] or {}
 						table.insert(samples[id], { t = now, cf = root.CFrame })
 						while #samples[id] > 0 and (now - samples[id][1].t) * 1000 > windowMs do
@@ -78,8 +93,19 @@ return {
 			end
 		end
 
-		bw.backtrack.resolveTargetLook = function(plr)
-			local list = samples[plr.UserId]
+		bw.backtrack.resolveTargetLook = function(target)
+			local id
+			if type(target) == 'table' and target.id ~= nil then
+				id = target.id
+			elseif typeof(target) == 'Instance' and target:IsA('Player') then
+				id = target.UserId
+			elseif typeof(target) == 'Instance' and target:IsA('Model') then
+				id = bw.sampleKeyForInstance(target)
+			end
+			if id == nil then
+				return nil
+			end
+			local list = samples[id]
 			if not list or #list == 0 then
 				return nil
 			end

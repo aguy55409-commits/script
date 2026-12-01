@@ -24,7 +24,7 @@ local DUMP_ROOT = BANANA_ROOT .. '/dumps'
 local BRAND_TAG = 'BANANA'
 local BRAND_NOTIFY = 'Banana Client'
 local PROFILE_NAME = 'banana'
-local BANANA_BOOTSTRAP_VERSION = 'banana-2.3.1'
+local BANANA_BOOTSTRAP_VERSION = 'banana-2.3.2'
 
 local LIB_MODULE = '00_bedwars_lib.luau'
 

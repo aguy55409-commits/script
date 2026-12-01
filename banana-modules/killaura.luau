@@ -70,7 +70,7 @@ return {
 				if now - lastSwing < interval then
 					return
 				end
-				local target = bw.nearestHostile(Players, Players.LocalPlayer, effectiveRange())
+				local target = bw.nearestTarget(effectiveRange())
 				if not target then
 					return
 				end
@@ -122,9 +122,9 @@ return {
 						bw.failEnable(api, 'Kill Aura', err)
 						return
 					end
-					local target = bw.nearestHostile(Players, Players.LocalPlayer, effectiveRange())
+					local target = bw.nearestTarget(effectiveRange())
 					bw.swingAt(target)
-					api.notify(api.brand, target and ('Swing at ' .. target.Name) or 'Swing (no target)', 2, 'info')
+					api.notify(api.brand, target and ('Swing at ' .. target.name) or 'Swing (no target)', 2, 'info')
 				end,
 			})
 		end

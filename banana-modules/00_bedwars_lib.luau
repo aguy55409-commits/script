@@ -213,53 +213,141 @@ return {
 			return true
 		end
 
-		local function canAttackPlayer(localPlayer, targetPlayer, util)
-			if not util or type(util.getEntity) ~= 'function' then
-				return true
+		local Players = game:GetService('Players')
+
+		local function modelRoot(model)
+			if not model then
+				return nil
 			end
-			local myEnt = util:getEntity(localPlayer)
-			local char = targetPlayer.Character
-			if not char then
-				return false
-			end
-			local theirEnt = util:getEntity(char)
-			if myEnt and theirEnt and type(myEnt.canAttack) == 'function' then
-				return myEnt:canAttack(theirEnt) == true
-			end
-			return true
+			return model.PrimaryPart or model:FindFirstChild('HumanoidRootPart')
 		end
 
-		local function nearestHostile(players, localPlayer, range)
+		local function sampleKeyForInstance(inst)
+			local plr = Players:GetPlayerFromCharacter(inst)
+			if plr then
+				return plr.UserId
+			end
+			return inst
+		end
+
+		local function combatTargetFromEntity(util, ent, myRoot, rangeCap)
+			if not ent or type(ent.getInstance) ~= 'function' then
+				return nil
+			end
+			local inst = ent:getInstance()
+			if not inst or not inst.Parent then
+				return nil
+			end
+			local root = modelRoot(inst)
+			if not root then
+				return nil
+			end
+			if type(ent.isAlive) == 'function' and ent:isAlive() ~= true then
+				return nil
+			end
+			local dist = (myRoot.Position - root.Position).Magnitude
+			if rangeCap and dist > rangeCap then
+				return nil
+			end
+			local plr
+			if type(util.getPlayerFromEntity) == 'function' then
+				plr = util:getPlayerFromEntity(ent)
+			else
+				plr = Players:GetPlayerFromCharacter(inst)
+			end
+			return {
+				entity = ent,
+				instance = inst,
+				player = plr,
+				id = sampleKeyForInstance(inst),
+				name = plr and plr.Name or inst.Name,
+				dist = dist,
+				root = root,
+			}
+		end
+
+		local function localAttackEntity(util)
+			if not util then
+				return nil
+			end
+			if type(util.getLocalPlayerEntity) == 'function' then
+				return util:getLocalPlayerEntity()
+			end
+			return util:getEntity(Players.LocalPlayer)
+		end
+
+		local function enemyEntityInstances(util, localEnt)
+			if util and localEnt and type(util.getAliveEnemyEntityInstances) == 'function' then
+				return util:getAliveEnemyEntityInstances(localEnt)
+			end
+			if util and type(util.getAliveEntityInstances) == 'function' then
+				return util:getAliveEntityInstances()
+			end
+			return {}
+		end
+
+		local function getTargets(range)
+			range = range or math.huge
 			local util = entityUtil()
-			local best, bestDist = nil, range
-			local myTeam = localPlayer:GetAttribute('Team')
-			local myRoot = localPlayer.Character and localPlayer.Character:FindFirstChild('HumanoidRootPart')
+			local localEnt = localAttackEntity(util)
+			if not util or not localEnt then
+				return {}
+			end
+			local myRoot = modelRoot(Players.LocalPlayer.Character)
 			if not myRoot then
-				return nil, math.huge
+				return {}
 			end
 
-			for _, plr in players:GetPlayers() do
-				if plr ~= localPlayer then
-					local char = plr.Character
-					local root = char and char:FindFirstChild('HumanoidRootPart')
-					local hum = char and char:FindFirstChildOfClass('Humanoid')
-					if root and hum and hum.Health > 0 then
-						local team = plr:GetAttribute('Team')
-						if myTeam == nil or team == nil or team ~= myTeam then
-							if canAttackPlayer(localPlayer, plr, util) then
-								local dist = (myRoot.Position - root.Position).Magnitude
-								if dist <= range and dist < bestDist then
-									best, bestDist = plr, dist
-								end
-							end
+			local targets = {}
+			local seen = {}
+			for _, inst in ipairs(enemyEntityInstances(util, localEnt)) do
+				if not seen[inst] then
+					seen[inst] = true
+					local ent = util:getEntity(inst)
+					if ent and type(localEnt.canAttack) == 'function' and localEnt:canAttack(ent) == true then
+						local t = combatTargetFromEntity(util, ent, myRoot, range)
+						if t then
+							table.insert(targets, t)
 						end
 					end
 				end
 			end
-			return best, bestDist
+
+			table.sort(targets, function(a, b)
+				return a.dist < b.dist
+			end)
+			return targets
 		end
 
-		local function swingAt(targetPlayer)
+		local function nearestTarget(range)
+			local targets = getTargets(range)
+			local best = targets[1]
+			if not best then
+				return nil, math.huge
+			end
+			return best, best.dist
+		end
+
+		local function resolveSwingEntity(target, util)
+			if type(target) == 'table' and target.entity then
+				return target.entity, target
+			end
+			if typeof(target) == 'Instance' and target:IsA('Player') then
+				local char = target.Character
+				if char and util then
+					return util:getEntity(char), nil
+				end
+			elseif typeof(target) == 'Instance' and target:IsA('Model') and util then
+				return util:getEntity(target), nil
+			end
+			return nil, nil
+		end
+
+		local function nearestHostile(_players, _localPlayer, range)
+			return nearestTarget(range)
+		end
+
+		local function swingAt(target)
 			local sword = swordController()
 			local util = entityUtil()
 			local delayMs = settings.hitDelayMs
@@ -267,10 +355,9 @@ return {
 				task.wait(delayMs / 1000)
 			end
 
-			if type(backtrack.resolveTargetLook) == 'function' and backtrack.enabled and targetPlayer then
-				local lookCf = backtrack.resolveTargetLook(targetPlayer)
-				local root = game:GetService('Players').LocalPlayer.Character
-				root = root and root:FindFirstChild('HumanoidRootPart')
+			if type(backtrack.resolveTargetLook) == 'function' and backtrack.enabled and target then
+				local lookCf = backtrack.resolveTargetLook(target)
+				local root = modelRoot(Players.LocalPlayer.Character)
 				if lookCf and root then
 					pcall(function()
 						root.CFrame = CFrame.lookAt(root.Position, lookCf.Position)
@@ -278,18 +365,16 @@ return {
 				end
 			end
 
-			if sword and targetPlayer and targetPlayer.Character and type(sword.attackEntity) == 'function' then
-				local ent = util and util:getEntity(targetPlayer.Character)
-				if ent then
-					local ok, hit = pcall(function()
-						return sword:attackEntity(ent, nil, nil, nil)
-					end)
-					if ok and hit then
-						return true
-					end
-					if not ok then
-						api.log('attackEntity error: ' .. tostring(hit))
-					end
+			local ent = resolveSwingEntity(target, util)
+			if sword and ent and type(sword.attackEntity) == 'function' then
+				local ok, hit = pcall(function()
+					return sword:attackEntity(ent, nil, nil, nil)
+				end)
+				if ok and hit then
+					return true
+				end
+				if not ok then
+					api.log('attackEntity error: ' .. tostring(hit))
 				end
 			end
 			return swingFallback(sword)
@@ -321,7 +406,10 @@ return {
 			entityUtil = entityUtil,
 			combatConstants = tryCombatConstants,
 			sprintConstants = trySprintConstants,
+			getTargets = getTargets,
+			nearestTarget = nearestTarget,
 			nearestHostile = nearestHostile,
+			sampleKeyForInstance = sampleKeyForInstance,
 			swingAt = swingAt,
 			swingFallback = swingFallback,
 			failEnable = failEnable,
