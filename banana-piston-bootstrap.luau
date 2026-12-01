@@ -24,7 +24,7 @@ local DUMP_ROOT = BANANA_ROOT .. '/dumps'
 local BRAND_TAG = 'BANANA'
 local BRAND_NOTIFY = 'Banana Client'
 local PROFILE_NAME = 'banana'
-local BANANA_BOOTSTRAP_VERSION = 'banana-2.1.0'
+local BANANA_BOOTSTRAP_VERSION = 'banana-2.1.1'
 
 local STARTER_MODULES = {
 	'script_dumper.luau',
@@ -55,6 +55,33 @@ local function isBlockedUpstreamUrl(url)
 		end
 	end
 	return false
+end
+
+local function envFn(...)
+	for _, name in ipairs({ ... }) do
+		local fn = rawget and rawget(_G, name) or _G[name]
+		if type(fn) == 'function' then
+			return fn, name
+		end
+		local gok, g = pcall(getgenv)
+		if gok and type(g) == 'table' then
+			fn = rawget(g, name)
+			if type(fn) == 'function' then
+				return fn, name
+			end
+		end
+	end
+	return nil
+end
+
+local function compile()
+	for _, name in ipairs({ 'loadstring', 'load' }) do
+		local fn = envFn(name)
+		if type(fn) == 'function' then
+			return fn
+		end
+	end
+	return nil
 end
 
 local function installBananaSharedFlags()
@@ -170,30 +197,6 @@ local function installWriteGuards()
 			rawset(g, 'writefile', guardedWrite)
 		end
 	end)
-end
-
-local function compile()
-	for _, fn in ipairs({ loadstring, load }) do
-		if type(fn) == 'function' then return fn end
-	end
-	local genv = (pcall(getgenv) and getgenv()) or nil
-	if type(genv) == 'table' and type(genv.loadstring) == 'function' then
-		return genv.loadstring
-	end
-	return nil
-end
-
-local function envFn(...)
-	for _, name in ipairs({ ... }) do
-		local fn = rawget and rawget(_G, name) or _G[name]
-		if type(fn) == 'function' then return fn, name end
-		local gok, g = pcall(getgenv)
-		if gok and type(g) == 'table' then
-			fn = rawget(g, name)
-			if type(fn) == 'function' then return fn, name end
-		end
-	end
-	return nil
 end
 
 local function fsMissingList()
@@ -487,9 +490,8 @@ local function bootUi()
 		slinky.saveBlocked = true
 	end
 
-	local moduleCount = loadBananaModules(slinky)
-
 	pcall(function() slinky:load(true, PROFILE_NAME) end)
+	local moduleCount = loadBananaModules(slinky)
 	pcall(function() slinky:ensureMenuButton() end)
 
 	slinkyNotify(
@@ -505,4 +507,13 @@ local function bootUi()
 	return slinky
 end
 
-return bootUi()
+warn('[banana] boot ' .. BANANA_BOOTSTRAP_VERSION)
+
+local bootOk, bootResult = pcall(bootUi)
+if bootOk then
+	return bootResult
+end
+
+local bootErr = tostring(bootResult)
+warn('[banana] BOOT FAILED (' .. BANANA_BOOTSTRAP_VERSION .. '): ' .. bootErr)
+error(bootErr, 0)

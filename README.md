@@ -27,7 +27,7 @@ return {
 }
 ```
 
-`BANANA_BOOTSTRAP_VERSION` in bootstrap (e.g. `banana-2.1.0`). Workspace: `script/banana-piston-bootstrap.luau` or `banana-bootstrap.luau` alias.
+`BANANA_BOOTSTRAP_VERSION` in bootstrap (e.g. `banana-2.1.1`). Workspace: `script/banana-piston-bootstrap.luau` or `banana-bootstrap.luau` alias. On failure, console shows `[banana] BOOT FAILED (<version>): …`.
 
 ---
 
