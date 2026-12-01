@@ -14,7 +14,7 @@ local GUI_PATH = 'pistonware/guilibrary.lua'
 local DUMP_ROOT = 'pistonware/dumps'
 local BRAND_TAG = 'BANANA'
 local BRAND_NOTIFY = 'Banana Client'
-local BANANA_BOOTSTRAP_VERSION = '8189ce1-fix2'
+local BANANA_BOOTSTRAP_VERSION = '8189ce1-fix3'
 
 local function log(msg)
 	warn('[banana-piston] ' .. tostring(msg))
@@ -191,6 +191,152 @@ local function writeDump(base, relPath, body, meta)
 	return false, metaPath
 end
 
+local function scriptKey(inst)
+	local key = ''
+	pcall(function() key = inst:GetFullName() end)
+	return key ~= '' and key or tostring(inst)
+end
+
+local function prescanScriptTotal()
+	local seen = {}
+	local total = 0
+	local function bump(inst)
+		if not classify(inst) then return end
+		local key = scriptKey(inst)
+		if seen[key] then return end
+		seen[key] = true
+		total += 1
+	end
+	for _, entry in serviceRoots() do
+		if entry.inst then
+			pcall(function()
+				for _, child in entry.inst:GetDescendants() do
+					bump(child)
+				end
+			end)
+		end
+	end
+	local getscripts = pickGetScripts()
+	if getscripts then
+		local gok, scripts = pcall(getscripts)
+		if gok and type(scripts) == 'table' then
+			for _, inst in scripts do
+				bump(inst)
+			end
+		end
+	end
+	local getnil = pickNilInstances()
+	if getnil then
+		local nok, nilList = pcall(getnil)
+		if nok and type(nilList) == 'table' then
+			for _, inst in nilList do
+				bump(inst)
+			end
+		end
+	end
+	return total
+end
+
+local function parentOverlayGui(gui)
+	local gethuiFn = envFn('gethui')
+	if type(gethuiFn) == 'function' then
+		local ok = pcall(function() gui.Parent = gethuiFn() end)
+		if ok and gui.Parent then return end
+	end
+	pcall(function() gui.Parent = game:GetService('CoreGui') end)
+end
+
+local function createDumpProgressBar()
+	local accent = Color3.fromRGB(141, 237, 51)
+	local track = Color3.fromRGB(38, 38, 38)
+	local gui = Instance.new('ScreenGui')
+	gui.Name = 'BananaDumpProgress'
+	gui.ResetOnSpawn = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.DisplayOrder = 950
+	parentOverlayGui(gui)
+
+	local pad = Instance.new('UIPadding')
+	pad.PaddingBottom = UDim.new(0, 28)
+	pad.Parent = gui
+
+	local wrap = Instance.new('Frame')
+	wrap.AnchorPoint = Vector2.new(0.5, 1)
+	wrap.Position = UDim2.new(0.5, 0, 1, 0)
+	wrap.Size = UDim2.fromOffset(360, 58)
+	wrap.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+	wrap.BorderSizePixel = 0
+	wrap.Parent = gui
+	local corner = Instance.new('UICorner')
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = wrap
+	local stroke = Instance.new('UIStroke')
+	stroke.Color = Color3.fromRGB(55, 55, 55)
+	stroke.Thickness = 1
+	stroke.Parent = wrap
+
+	local title = Instance.new('TextLabel')
+	title.BackgroundTransparency = 1
+	title.Position = UDim2.fromOffset(12, 8)
+	title.Size = UDim2.new(1, -24, 0, 18)
+	title.Font = Enum.Font.GothamMedium
+	title.TextSize = 14
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextColor3 = Color3.fromRGB(223, 223, 223)
+	title.Text = 'Dumping scripts…'
+	title.Parent = wrap
+
+	local pctLabel = Instance.new('TextLabel')
+	pctLabel.BackgroundTransparency = 1
+	pctLabel.Position = UDim2.new(1, -52, 0, 8)
+	pctLabel.Size = UDim2.fromOffset(40, 18)
+	pctLabel.Font = Enum.Font.GothamMedium
+	pctLabel.TextSize = 14
+	pctLabel.TextXAlignment = Enum.TextXAlignment.Right
+	pctLabel.TextColor3 = accent
+	pctLabel.Text = '0%'
+	pctLabel.Parent = wrap
+
+	local barBack = Instance.new('Frame')
+	barBack.Position = UDim2.fromOffset(12, 34)
+	barBack.Size = UDim2.new(1, -24, 0, 8)
+	barBack.BackgroundColor3 = track
+	barBack.BorderSizePixel = 0
+	barBack.Parent = wrap
+	local barCorner = Instance.new('UICorner')
+	barCorner.CornerRadius = UDim.new(0, 4)
+	barCorner.Parent = barBack
+
+	local barFill = Instance.new('Frame')
+	barFill.Size = UDim2.new(0, 0, 1, 0)
+	barFill.BackgroundColor3 = accent
+	barFill.BorderSizePixel = 0
+	barFill.Parent = barBack
+	local fillCorner = Instance.new('UICorner')
+	fillCorner.CornerRadius = UDim.new(0, 4)
+	fillCorner.Parent = barFill
+
+	local lastPct = -1
+	return {
+		set = function(done, total, detail)
+			local frac = total > 0 and math.clamp(done / total, 0, 1) or 0
+			local pct = math.floor(frac * 100 + 0.5)
+			if pct == lastPct and detail == nil then return end
+			lastPct = pct
+			barFill.Size = UDim2.new(frac, 0, 1, 0)
+			pctLabel.Text = tostring(pct) .. '%'
+			if type(detail) == 'string' and detail ~= '' then
+				local short = detail
+				if #short > 42 then short = short:sub(1, 39) .. '…' end
+				title.Text = 'Dumping — ' .. short
+			end
+		end,
+		destroy = function()
+			pcall(function() gui:Destroy() end)
+		end,
+	}
+end
+
 local function relPathFor(inst, rootLabel)
 	local full = ''
 	pcall(function() full = inst:GetFullName() end)
@@ -199,12 +345,10 @@ local function relPathFor(inst, rootLabel)
 	return badName(full)
 end
 
-local function recordScript(inst, base, stats, seen, decompile, getbc, bucket)
+local function recordScript(inst, base, stats, seen, decompile, getbc, bucket, onProgress, progressTotal)
 	local kind = classify(inst)
 	if not kind then return end
-	local key = ''
-	pcall(function() key = inst:GetFullName() end)
-	key = key ~= '' and key or tostring(inst)
+	local key = scriptKey(inst)
 	if seen[key] then return end
 	seen[key] = true
 	stats.total += 1
@@ -224,16 +368,20 @@ local function recordScript(inst, base, stats, seen, decompile, getbc, bucket)
 			log('write skip ' .. tostring(outPath))
 		end
 	end
+	if type(onProgress) == 'function' then
+		local short = key:match('[^%.]+$') or key
+		pcall(onProgress, stats.total, progressTotal, short)
+	end
 end
 
-local function dumpDescendants(root, rootName, base, stats, seen, decompile, getbc)
+local function dumpDescendants(root, rootName, base, stats, seen, decompile, getbc, onProgress, progressTotal)
 	if not root then return 0 end
 	local count = 0
 	local ok, err = pcall(function()
 		for _, child in root:GetDescendants() do
 			if classify(child) then
 				count += 1
-				recordScript(child, base, stats, seen, decompile, getbc, rootName)
+				recordScript(child, base, stats, seen, decompile, getbc, rootName, onProgress, progressTotal)
 			end
 		end
 	end)
@@ -322,9 +470,16 @@ local function slinkyNotify(slinky, title, text, duration, ntype)
 	end)
 end
 
-local function dumpGameScripts(notify)
+local function dumpGameScripts(notify, onProgress)
 	if notify then
-		notify(BRAND_NOTIFY, 'Dump starting... (v' .. BANANA_BOOTSTRAP_VERSION .. ')', 4, 'info')
+		notify(BRAND_NOTIFY, 'Scanning scripts… (v' .. BANANA_BOOTSTRAP_VERSION .. ')', 3, 'info')
+	end
+	local progressTotal = prescanScriptTotal()
+	if type(onProgress) == 'function' then
+		pcall(onProgress, 0, math.max(progressTotal, 1), 'scan complete')
+	end
+	if notify and progressTotal > 0 then
+		notify(BRAND_NOTIFY, ('Dumping %d scripts…'):format(progressTotal), 3, 'info')
 	end
 	local placeId = game.PlaceId
 	local stamp = os.date('!%Y%m%dT%H%M%SZ')
@@ -347,8 +502,19 @@ local function dumpGameScripts(notify)
 	local stats = { total = 0, saved = 0, skipped = 0, writeErrors = 0, roots = {} }
 	local seen = {}
 
+	local bumpTotal = math.max(progressTotal, 1)
 	for _, entry in serviceRoots() do
-		local n = dumpDescendants(entry.inst, entry.label, base .. '/' .. badName(entry.label), stats, seen, decompile, getbc)
+		local n = dumpDescendants(
+			entry.inst,
+			entry.label,
+			base .. '/' .. badName(entry.label),
+			stats,
+			seen,
+			decompile,
+			getbc,
+			onProgress,
+			bumpTotal
+		)
 		stats.roots[entry.label] = n
 		if entry.label == 'ServerScriptService' and n == 0 then
 			log('ServerScriptService has 0 client-visible scripts (often not replicated on client)')
@@ -363,7 +529,17 @@ local function dumpGameScripts(notify)
 			for _, inst in scripts do
 				if classify(inst) then
 					extra += 1
-					recordScript(inst, base .. '/getscripts', stats, seen, decompile, getbc, 'getscripts')
+					recordScript(
+						inst,
+						base .. '/getscripts',
+						stats,
+						seen,
+						decompile,
+						getbc,
+						'getscripts',
+						onProgress,
+						bumpTotal
+					)
 				end
 			end
 			stats.roots.getscripts = extra
@@ -378,7 +554,17 @@ local function dumpGameScripts(notify)
 			for _, inst in nilList do
 				if classify(inst) then
 					nilCount += 1
-					recordScript(inst, base .. '/nilinstances', stats, seen, decompile, getbc, 'nilinstances')
+					recordScript(
+						inst,
+						base .. '/nilinstances',
+						stats,
+						seen,
+						decompile,
+						getbc,
+						'nilinstances',
+						onProgress,
+						bumpTotal
+					)
 				end
 			end
 			stats.roots.nilinstances = nilCount
@@ -392,6 +578,10 @@ local function dumpGameScripts(notify)
 	table.sort(rootBits)
 	log(('dump place=%s saved=%d skipped=%d total=%d roots {%s} -> %s'):format(
 		placeId, stats.saved, stats.skipped, stats.total, table.concat(rootBits, ', '), base))
+
+	if type(onProgress) == 'function' then
+		pcall(onProgress, stats.total, bumpTotal, 'done')
+	end
 
 	if stats.total == 0 then
 		if notify then
@@ -450,11 +640,16 @@ local function registerDumperUi(slinky)
 		about = 'ReplicatedStorage, Workspace, StarterGui/Player, ServerScriptService (if replicated), nil instances',
 		clicked = function()
 			task.spawn(function()
+				local bar = createDumpProgressBar()
+				bar:set(0, 1, 'starting')
 				local ok, err = pcall(function()
 					dumpGameScripts(function(title, text, duration, ntype)
 						slinkyNotify(slinky, title, text, duration, ntype)
+					end, function(done, total, detail)
+						bar:set(done, total, detail)
 					end)
 				end)
+				bar:destroy()
 				if not ok then
 					local detail = formatDumpError(err)
 					log('dump error: ' .. detail)
