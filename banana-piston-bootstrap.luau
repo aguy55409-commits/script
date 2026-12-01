@@ -1,6 +1,8 @@
 --[[ Banana Client — Pistonware UI shell + game script dumper (Potassium / readfile + writefile)
-Inject:
+Inject (main — GitHub CDN may lag a few minutes):
   loadstring(game:HttpGet('https://raw.githubusercontent.com/aguy55409-commits/script/main/banana-piston-bootstrap.luau', true))()
+Inject (pinned commit — use after pushes to bypass main CDN lag; replace <commit> with latest hash):
+  loadstring(game:HttpGet('https://raw.githubusercontent.com/aguy55409-commits/script/<commit>/banana-piston-bootstrap.luau', true))()
 
 Potassium: execute banana-piston-bootstrap.luau from workspace script folder.
 
@@ -12,6 +14,7 @@ local GUI_PATH = 'pistonware/guilibrary.lua'
 local DUMP_ROOT = 'pistonware/dumps'
 local BRAND_TAG = 'BANANA'
 local BRAND_NOTIFY = 'Banana Client'
+local BANANA_BOOTSTRAP_VERSION = '8189ce1-fix2'
 
 local function log(msg)
 	warn('[banana-piston] ' .. tostring(msg))
@@ -309,70 +312,20 @@ local function applyBranding(slinky)
 	end
 end
 
-local dumpGameScripts
-
-local function formatDumpError(err)
-	local s = tostring(err)
-	if type(dumpGameScripts) ~= 'function' then
-		return 'dumpGameScripts missing (bootstrap load order)'
+local function slinkyNotify(slinky, title, text, duration, ntype)
+	if type(slinky) ~= 'table' or type(slinky.notify) ~= 'function' then
+		log((title or BRAND_NOTIFY) .. ': ' .. tostring(text))
+		return
 	end
-	local missing = fsMissingList()
-	for _, name in ipairs(missing) do
-		if name == 'writefile' or name == 'isfolder' then
-			return 'Executor missing: ' .. table.concat(missing, ', ')
-		end
-	end
-	if s:find('attempt to call a nil value', 1, true) then
-		return 'Executor call failed (nil function) — check Potassium file APIs'
-	end
-	return s
-end
-
-local function registerDumperUi(slinky)
-	local utility = slinky.categories and slinky.categories.Utility
-	if not (utility and type(utility.module) == 'function') then
-		log('Utility category unavailable — dumper not registered')
-		return false
-	end
-	local mod = utility:module('Banana Tools', {
-		info = 'Script dumper',
-		tab = 'Utility',
-		about = 'Dumps client-visible scripts into pistonware/dumps/<PlaceId>/',
-		toggled = function() end,
-	})
-	if not (mod and type(mod.button) == 'function') then
-		log('Banana Tools module failed')
-		return false
-	end
-	mod:button('Dump game scripts', {
-		about = 'ReplicatedStorage, Workspace, StarterGui/Player, ServerScriptService (if replicated), nil instances',
-		clicked = function()
-			task.spawn(function()
-				local ok, err = pcall(function()
-					if type(dumpGameScripts) ~= 'function' then
-						error('dumpGameScripts missing (bootstrap load order)', 0)
-					end
-					dumpGameScripts(function(...)
-						slinky:notify(...)
-					end)
-				end)
-				if not ok then
-					local detail = formatDumpError(err)
-					log('dump error: ' .. detail)
-					slinky:notify(BRAND_NOTIFY, 'Dump failed: ' .. detail, 12, 'alert')
-				end
-			end)
-		end,
-	})
 	pcall(function()
-		if type(slinky.updateOverlay) == 'function' then
-			slinky:updateOverlay(true)
-		end
+		slinky:notify(title, text, duration, ntype)
 	end)
-	return true
 end
 
-dumpGameScripts = function(notify)
+local function dumpGameScripts(notify)
+	if notify then
+		notify(BRAND_NOTIFY, 'Dump starting... (v' .. BANANA_BOOTSTRAP_VERSION .. ')', 4, 'info')
+	end
 	local placeId = game.PlaceId
 	local stamp = os.date('!%Y%m%dT%H%M%SZ')
 	local base = ('%s/%s/run_%s'):format(DUMP_ROOT, tostring(placeId), stamp)
@@ -463,6 +416,61 @@ dumpGameScripts = function(notify)
 	return base, stats
 end
 
+local function formatDumpError(err)
+	local s = tostring(err)
+	local missing = fsMissingList()
+	for _, name in ipairs(missing) do
+		if name == 'writefile' or name == 'isfolder' then
+			return 'Executor missing: ' .. table.concat(missing, ', ')
+		end
+	end
+	if s:find('attempt to call a nil value', 1, true) then
+		return 'Executor call failed (nil function) — check Potassium file APIs'
+	end
+	return s
+end
+
+local function registerDumperUi(slinky)
+	local utility = slinky.categories and slinky.categories.Utility
+	if not (utility and type(utility.module) == 'function') then
+		log('Utility category unavailable — dumper not registered')
+		return false
+	end
+	local mod = utility:module('Banana Tools', {
+		info = 'Script dumper',
+		tab = 'Utility',
+		about = 'Dumps client-visible scripts into pistonware/dumps/<PlaceId>/',
+		toggled = function() end,
+	})
+	if not (mod and type(mod.button) == 'function') then
+		log('Banana Tools module failed')
+		return false
+	end
+	mod:button('Dump game scripts', {
+		about = 'ReplicatedStorage, Workspace, StarterGui/Player, ServerScriptService (if replicated), nil instances',
+		clicked = function()
+			task.spawn(function()
+				local ok, err = pcall(function()
+					dumpGameScripts(function(title, text, duration, ntype)
+						slinkyNotify(slinky, title, text, duration, ntype)
+					end)
+				end)
+				if not ok then
+					local detail = formatDumpError(err)
+					log('dump error: ' .. detail)
+					slinkyNotify(slinky, BRAND_NOTIFY, 'Dump failed: ' .. detail, 12, 'alert')
+				end
+			end)
+		end,
+	})
+	pcall(function()
+		if type(slinky.updateOverlay) == 'function' then
+			slinky:updateOverlay(true)
+		end
+	end)
+	return true
+end
+
 local function bootUi()
 	local isfileFn = envFn('isfile')
 	local readfileFn = envFn('readfile')
@@ -499,9 +507,13 @@ local function bootUi()
 	pcall(function() slinky:load(true, 'default') end)
 	pcall(function() slinky:ensureMenuButton() end)
 
-	if slinky.notify then
-		slinky:notify(BRAND_NOTIFY, 'Banana shell ready — Utility → Banana Tools → Dump', 6, 'success')
-	end
+	slinkyNotify(
+		slinky,
+		BRAND_NOTIFY,
+		'Banana shell v' .. BANANA_BOOTSTRAP_VERSION .. ' — Utility → Banana Tools → Dump',
+		8,
+		'success'
+	)
 	return slinky
 end
 
